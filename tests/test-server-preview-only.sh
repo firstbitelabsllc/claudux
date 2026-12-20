@@ -65,6 +65,7 @@ const fs = require('fs');
 const packageJson = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 
 console.log(`private=${packageJson.private}`);
+console.log(`vue=${packageJson.devDependencies?.vue ?? ''}`);
 for (const dependency of ['vite', 'esbuild', 'postcss', 'nanoid']) {
   console.log(`${dependency}=${packageJson.overrides?.[dependency] ?? ''}`);
 }
@@ -72,7 +73,8 @@ NODE
 
 setup_package=$(cat "$TEST_TMP_ROOT/setup-package")
 assert_contains "generated docs package cannot be published" "$setup_package" "private=true"
-assert_contains "generated docs package uses the audited Vite floor" "$setup_package" "vite=^6.4.3"
+assert_contains "generated docs package uses the audited Vue floor" "$setup_package" "vue=^3.5.44"
+assert_contains "generated docs package uses the audited Vite floor" "$setup_package" "vite=^6.4.6"
 assert_contains "generated docs package uses the audited esbuild floor" "$setup_package" "esbuild=^0.25.0"
 assert_contains "generated docs package uses the audited PostCSS floor" "$setup_package" "postcss=^8.5.18"
 assert_contains "generated docs package uses the audited nanoid floor" "$setup_package" "nanoid=^3.3.18"

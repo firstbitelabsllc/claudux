@@ -11,6 +11,7 @@ echo ""
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 TEST_TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/claudux-check-test.XXXXXX") || exit 1
 trap 'rm -rf "$TEST_TMP_ROOT"' EXIT
+export GIT_CEILING_DIRECTORIES="$TEST_TMP_ROOT"
 
 # Build a stub PATH so the result never depends on what this machine has
 # installed. Stubs cover every external the check path touches; the failure

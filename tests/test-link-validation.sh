@@ -87,6 +87,7 @@ cat > "$VALID_FIXTURE/docs/index.md" <<'EOF'
 
 ![Relative asset](./assets/local.svg)
 ![Root public asset](/images/public.svg)
+[Public download](/images/public.svg)
 
 [External](https://example.invalid/not-fetched)
 [Email](mailto:docs@example.invalid)
@@ -140,7 +141,8 @@ fi
 # Missing Markdown page, local image asset, and cross-page anchor are all
 # reported with resolved targets.
 BROKEN_FIXTURE="$FIXTURE_ROOT/broken"
-mkdir -p "$BROKEN_FIXTURE/docs/.vitepress"
+mkdir -p "$BROKEN_FIXTURE/docs/public"
+printf 'License\n' > "$BROKEN_FIXTURE/docs/public/OFL.txt"
 create_config "$BROKEN_FIXTURE" "      { text: 'Home', link: '/' }"
 cat > "$BROKEN_FIXTURE/README.md" <<'EOF'
 # Project
@@ -151,6 +153,7 @@ cat > "$BROKEN_FIXTURE/docs/index.md" <<'EOF'
 # Home
 
 [Missing page](./missing-page.md)
+[License](public/OFL.txt)
 ![Missing asset](./assets/missing.svg)
 [Missing anchor](./target.md#not-present)
 EOF
@@ -160,12 +163,14 @@ EOF
 
 run_validator "$BROKEN_FIXTURE" "$BROKEN_FIXTURE/broken-targets.txt"
 assert_exit_code "broken Markdown targets fail validation" 1 "$VALIDATION_RC"
-assert_contains "summary counts README and docs targets" "$VALIDATION_OUTPUT" "Broken links: 4"
+assert_contains "summary counts README and docs targets" "$VALIDATION_OUTPUT" "Broken links: 5"
+assert_contains "a public file is served at the site root" "$VALIDATION_OUTPUT" "Use /OFL.txt"
 assert_contains "missing README page is named" "$VALIDATION_OUTPUT" "Missing page: ARCHITECTURE-missing.md"
 assert_contains "missing Markdown page is named" "$VALIDATION_OUTPUT" "Missing page: docs/missing-page.md"
 assert_contains "missing image asset is named" "$VALIDATION_OUTPUT" "Missing asset: docs/assets/missing.svg"
 assert_contains "missing cross-page anchor is named" "$VALIDATION_OUTPUT" "Missing anchor '#not-present' in docs/target.md"
 BROKEN_TARGETS=$(cat "$BROKEN_FIXTURE/broken-targets.txt")
+assert_not_contains "existing public assets stay out of missing-file repair" "$BROKEN_TARGETS" "OFL.txt"
 assert_contains "output report includes missing README page" "$BROKEN_TARGETS" "ARCHITECTURE-missing.md"
 assert_contains "output report includes missing page" "$BROKEN_TARGETS" "docs/missing-page.md"
 assert_contains "output report includes missing asset" "$BROKEN_TARGETS" "docs/assets/missing.svg"

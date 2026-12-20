@@ -43,9 +43,9 @@ python3 examples/demo.py
 
 ## Use it in your project
 
-Install with Node 18+ and a Claude Code or Codex CLI you are logged into. Tell
-your coding agent what changed and what readers need to understand; Claudux
-uses the authenticated CLI to prepare the bounded documentation patch.
+Install with Node 18+ and a Claude Code or Codex CLI you are logged into.
+Claudux defaults to Claude Code. For Codex, run `export CLAUDUX_BACKEND=codex`
+in your shell before running `claudux check` or `claudux update`.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/firstbitelabsllc/claudux/main/install.sh | sh

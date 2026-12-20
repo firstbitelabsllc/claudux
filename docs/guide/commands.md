@@ -19,17 +19,22 @@ claudux update --with "Focus on the authentication module"
 **Process:**
 1. Loads project configuration and selects a project profile
 2. Validates `docs-structure.json` when present and builds the static index
-3. Invokes the selected backend once
+3. Asks the selected backend for documentation changes
 4. Enforces the default source boundary or applies the manifest patch batch
-5. Validates local routes, Markdown links, assets, and anchors
+5. Validates local links and may ask the backend for one repair pass
 6. Refreshes deterministic state only after the successful path completes
 
 **Options:**
 ```bash
 claudux update -m "message"     # Focused directive
 claudux update --with "message" # Same as -m
-claudux update --strict         # Re-prompt (then error) on broken internal links
+claudux update --strict         # Fail if links remain broken
+claudux update --check          # Preview section patches
 ```
+
+`update --check` requires `docs-structure.json` and calls the selected model.
+It skips link validation. The [CLI reference](/api/#options) explains what
+the model checks and which files Claudux can write.
 
 ### `claudux serve`
 
@@ -167,7 +172,7 @@ Claudux follows standard Unix exit code conventions:
 
 - `0`: Success
 - `1`: General error
-- `2`: Incorrect usage, or an environment error the command could not evaluate
+- `2`: Incorrect usage, a missing manifest for `update --check`, or proposed changes in check mode
 - `124`: Timeout
 - `130`: Interrupted (Ctrl+C)
 

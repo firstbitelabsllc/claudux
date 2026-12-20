@@ -627,13 +627,13 @@ function inspectFile(filePath, containmentRoot) {
     }
 }
 
-function addBroken(broken, reference, target, reason, outputTarget) {
+function addBroken(broken, reference, target, reason, outputTarget = target || '(empty target)') {
     broken.push({
         sourceFile: reference.sourceFile,
         line: reference.line,
         target: target || '(empty target)',
         reason,
-        outputTarget: outputTarget || target || '(empty target)'
+        outputTarget
     });
 }
 
@@ -697,18 +697,18 @@ function main() {
             targetPath = decodePart(encodedPath, 'path');
             anchor = decodePart(encodedAnchor, 'anchor');
         } catch (error) {
-            addBroken(broken, reference, target, error.message, target);
+            addBroken(broken, reference, target, error.message);
             return;
         }
 
         if (reference.kind === 'image' && !targetPath) {
-            addBroken(broken, reference, target, 'Image target is empty', target);
+            addBroken(broken, reference, target, 'Image target is empty');
             return;
         }
 
         const resolved = resolveReference(reference, targetPath);
         if (resolved.escaped) {
-            addBroken(broken, reference, target, `Path escapes ${resolved.boundaryLabel}`, target);
+            addBroken(broken, reference, target, `Path escapes ${resolved.boundaryLabel}`);
             return;
         }
 
@@ -718,8 +718,7 @@ function main() {
                 broken,
                 reference,
                 target,
-                `Resolved path escapes ${resolved.boundaryLabel} through a symlink`,
-                target
+                `Resolved path escapes ${resolved.boundaryLabel} through a symlink`
             );
             return;
         }
@@ -728,6 +727,13 @@ function main() {
         if (!inspected.exists) {
             const label = resolved.kind === 'asset' ? 'Missing asset' : 'Missing page';
             addBroken(broken, reference, target, `${label}: ${displayPath}`, displayPath);
+            return;
+        }
+
+        if (reference.kind === 'link' && resolved.kind === 'asset'
+            && resolved.containmentRoot === docsRoot && isWithin(publicRoot, resolved.filePath)) {
+            const asset = path.relative(publicRoot, resolved.filePath).split(path.sep).join('/');
+            addBroken(broken, reference, target, `Use /${asset} for a VitePress public file`, null);
             return;
         }
 
@@ -753,10 +759,8 @@ function main() {
     });
 
     if (outputFile) {
-        const report = broken.length > 0
-            ? `${broken.map((entry) => entry.outputTarget).join('\n')}\n`
-            : '';
-        fs.writeFileSync(outputFile, report);
+        const targets = broken.map((entry) => entry.outputTarget).filter((target) => target !== null);
+        fs.writeFileSync(outputFile, targets.length ? `${targets.join('\n')}\n` : '');
     }
 
     console.log('');
