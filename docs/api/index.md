@@ -7,7 +7,7 @@ behind each command.
 
 ```bash
 claudux
-claudux update [--with|-m <directive>] [--strict]
+claudux update [--with|-m <directive>] [--strict] [--check]
 claudux serve
 claudux check
 claudux help
@@ -35,11 +35,19 @@ claudux update --strict
 | `--message <directive>` | Same as `-m` |
 | `--with <directive>` | Same as `-m` |
 | `--strict` | Fail if local-link problems remain after the optional repair pass |
+| `--check` | Compare proposed section patches without applying them. Requires `docs-structure.json`. |
 
 An option without its required directive, an unknown option, or an unexpected
 positional argument exits with code `2`.
 
+`claudux update --check` uses your model allowance and can write local index
+files. It exits before applying patches, checking links, or advancing the
+checkpoint. Exit `0` means the proposed patches leave the docs unchanged.
+The model can still miss a source change.
+
 ### Execution flow
+
+Without `--check`, an update follows these steps.
 
 1. Load project configuration and detect the project type.
 2. Validate `docs-structure.json` when present.
@@ -279,7 +287,7 @@ Failed runs do not advance the successful checkpoint.
 |------|---------|
 | `0` | Command completed successfully |
 | `1` | Runtime, backend, generation, validation, or readiness failure |
-| `2` | Invalid command or command-line usage |
+| `2` | Invalid usage, a missing manifest for `update --check`, or proposed documentation changes in check mode |
 | `124` | Backend timeout |
 | `130` | Interrupted with Ctrl+C |
 

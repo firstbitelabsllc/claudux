@@ -18,4 +18,4 @@ line, and writes PNG, WebM, MP4, and capture metadata to `docs/public/`.
 It stops its ttyd process and browser when finished. Port 8832 must be free.
 
 The paper icon was generated for this project. The bundled Space Grotesk font
-is distributed under its [Open Font License](public/OFL.txt).
+is distributed under its [Open Font License](https://github.com/firstbitelabsllc/claudux/blob/main/docs/public/OFL.txt).

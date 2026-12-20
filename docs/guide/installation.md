@@ -27,11 +27,7 @@ claude  # complete the CLI's sign-in flow
 # Codex (alternative backend)
 npm install -g @openai/codex
 codex login
-```
-
-Verify your setup:
-```bash
-claudux check  # shows active backend and CLI status
+export CLAUDUX_BACKEND=codex
 ```
 
 ## Install Claudux

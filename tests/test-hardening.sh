@@ -224,6 +224,7 @@ assert_not_contains "stderr noise not shown" "$result24" "ERROR"
 NON_GIT_DIR=$(mktemp -d "$TEST_TMP_ROOT/nongit.XXXXXX")
 (
     cd "$NON_GIT_DIR"
+    export GIT_CEILING_DIRECTORIES="$TEST_TMP_ROOT"
     STATE_FILE="$NON_GIT_DIR/.claudux-state.json"
     source "$LIB_DIR/docs-generation.sh"
     STATE_FILE="$NON_GIT_DIR/.claudux-state.json"
