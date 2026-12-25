@@ -28,10 +28,12 @@ Run examples/agent-demo/run.sh. In two bullets, 35 words maximum: state the API 
 The helper creates a retained temporary Git project, asks your authenticated
 configured coding CLI to document the API section, and proves the source,
 pinned Quick start, and original fixture stayed unchanged. It uses your model
-allowance. [Watch Claude Code run Claudux with Codex](docs/public/claudux-demo.mp4) or
+allowance. The helper uses Codex by default; for Claude Code, use
+`CLAUDUX_BACKEND=claude examples/agent-demo/run.sh` in the prompt instead.
+[Watch Claude Code run Claudux with Codex](docs/public/claudux-demo.mp4) or
 [read the example details](examples/agent-demo/README.md).
 
-For a deterministic local patcher example with no model call, run:
+For a deterministic local patcher example with no model call, run this with Python 3:
 
 ```bash
 git clone https://github.com/firstbitelabsllc/claudux.git
@@ -55,12 +57,17 @@ claudux update -m "Document the API changes in this branch."
 claudux serve
 ```
 
+Install from GitHub as shown. The `claudux` package on npm is an older 1.x
+release that does not match this README.
+
 For a complete, committed example where the configured Codex CLI updates an
 API section while a human paragraph remains pinned, see
 [`examples/agent-demo`](examples/agent-demo/README.md). The command reference
 below is useful when you need a specific CLI option.
 
-`update` uses your model allowance. `serve` opens a local preview.
+`update` uses your model allowance. `serve` starts a local preview at
+`http://localhost:5173`; press Ctrl+C to stop it. The first run installs
+VitePress into `docs/`, so add `docs/node_modules/` to your `.gitignore`.
 Before your first update, read the [manifest guide](docs/technical/deterministic-generation.md)
 if you want to protect handwritten sections. Without a manifest, the backend
 writes documentation directly; it does not infer which paragraphs you meant to keep.
