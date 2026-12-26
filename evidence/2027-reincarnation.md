@@ -22,10 +22,10 @@ cat .legible/AGENTS.md
 python3 scripts/legibility_map.py --check
 ```
 
-Read the source beside each proposed command before you run it. For example,
-this repository lists `npm test` from `package.json`. That script runs only
-the core suite. A maintainer can see why passing it would leave other checks
-open. The mapper never runs candidate commands or claims they passed.
+Read the source beside each proposed command before you run it. In this
+checkout, `npm test` calls `tests/run-tests.sh`. That runs only the core
+suite. The map lists the extended suite separately as `bash tests/run-all.sh`.
+The mapper never runs candidate commands or claims they passed.
 
 To watch the check catch an edit without changing your checkout, run
 `python3 tests/test_legibility_map.py`. The tests create disposable Git
@@ -36,9 +36,9 @@ the generated instructions and try to redirect writes through symbolic links.
 
 | Local file under `.legible/` | What an agent gets |
 | --- | --- |
-| `AGENTS.md` | A short directory map and each candidate command with its source. Open it explicitly. The root instructions stay in place. |
+| `AGENTS.md` | Declared runtime versions, a short directory map and each candidate command with its source. Open it explicitly. The root instructions stay in place. |
 | `llms.txt` | Local links from the map to the indexed files. Nothing is uploaded or served. |
-| `walks.toml` | Candidate checks with a name, command, source, working directory relative to the checkout, and expected exit code. |
+| `walks.toml` | Candidate checks with name, command, source, optional script entry point, working directory and expected exit code. |
 | `legibility.json` | The input paths and content hashes, the combined digest, and hashes of the generated text files. |
 
 Git's index determines membership. The working files supply the bytes, so
@@ -46,8 +46,17 @@ an unstaged edit counts. Inputs include selected source extensions, root
 manifests and GitHub workflows. The prototype skips untracked files, links,
 submodules, the selected output directory, root docs and generated directories.
 It hashes workflows but does not interpret their jobs. The small command
-detector recognizes npm test and lint scripts, two shell suite paths and a
-Python demo. An unrecognized project gets an empty list.
+detector recognizes npm test and lint scripts, three shell suite paths and a
+Python demo. An unrecognized project gets an empty list. When a package
+script exactly wraps a known command, the map records both files and lists
+the command once. It omits that wrapper if the target disappears. It does
+not parse arbitrary shell scripts.
+
+Check your interpreter before you run the suite. The map shows simple
+numeric ranges declared in `project.requires-python` or `engines.node`.
+It does not inspect your system or infer missing requirements. For example,
+a system Python 3.9 can start a shell suite that requires Python 3.11 and
+then fail midway through it. A runtime edit gets its own drift warning.
 
 Use `--root PATH` for another checkout. `--out PATH` is relative to the
 calling directory. Choose an empty directory on a physical path with no
@@ -68,14 +77,32 @@ even though the command looks the same. Any edit to its `package.json` triggers
 that reminder. A routine change to application code still makes the map stale.
 It should never block a merge on its own.
 
-## How to decide whether to keep it
+## Proposed January 2027 trial
 
-1. **Measure discovery.** Use five different repositories and two unfamiliar
-   tasks per repository. Give fresh sessions the same commit and task. Half
-   start with the baseline and half with the map, then swap on the second
-   task. Record time to the first relevant command and whether its expected
-   tests actually ran. A zero-test result fails. Save only the revision,
-   command, duration, test count and result locally.
+One maintainer prepares the comparisons in week one. In weeks two and
+three, two other maintainers each try the same ten tasks in fresh checkouts.
+Swap which maintainer gets the map for the second task in each repository.
+Include time to generate and read the map. Stop the timer at the first
+correct command, then verify its outcome independently. Record a miss if
+no correct command was chosen within 60 seconds. Count a skipped or empty
+test run as a miss when the task calls for tests.
+
+| Checkout | First task | Second task |
+| --- | --- | --- |
+| A documentation generator | Run just the core tests | Find and run the extended suite |
+| A local skill manager | Choose a compatible Python and run the demo | Run its suite with a disposable home |
+| A storage CLI | Run the project-folder tests | Check the full suite without scanning user data |
+| A voice harness | Run the offline tests | Check a second feed on one fake microphone |
+| A currency worker | Reproduce a missing-day quote offline | Run the contract suite |
+
+Some tasks deliberately need more than the current map covers. Inspecting
+the README or CI is allowed in both groups. A maintainer records whether
+the map actually helped. In week four, compare the results and decide.
+
+1. **Measure discovery.** Pin the same commit and prerequisites for both
+   maintainers. Save the task, revision, comparison group, command, duration,
+   test count and result locally. Compare medians across all ten tasks per
+   group, counting a miss as 60 seconds. Report misses separately.
 2. **Prove the difference.** Plant a renamed test script, a removed entry
    point and a harmless implementation-only edit in disposable copies.
    Require both broken entry points to be identified for every repository.

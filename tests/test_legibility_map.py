@@ -101,6 +101,34 @@ class LegibilityMapTests(unittest.TestCase):
         self.git("add", "escape.py")
         self.run_map("--check")
 
+    def test_declared_runtime_versions_are_sourced_and_changes_are_visible(self):
+        self.track("pyproject.toml", '[project]\nrequires-python = ">=3.11"\n')
+        self.track("package.json", json.dumps({"engines": {"node": ">=20.11"}}))
+        self.run_map()
+        guide = (self.out / "AGENTS.md").read_text()
+        self.assertIn("Python `>=3.11` from `pyproject.toml`", guide)
+        self.assertIn("Node.js `>=20.11` from `package.json`", guide)
+        self.track("pyproject.toml", '[project]\nrequires-python = ">=3.14"\n')
+        self.assertIn("Declared runtime requirements changed", self.run_map("--check", code=1).stderr)
+        self.track("package.json", json.dumps({"engines": {"node": ">=22\n# unrelated instructions"}}))
+        self.run_map()
+        self.assertNotIn("unrelated instructions", (self.out / "AGENTS.md").read_text())
+
+    def test_exact_script_wrapper_does_not_hide_or_duplicate_the_real_suites(self):
+        self.track("package.json", json.dumps({"scripts": {"test": "bash tests/run-tests.sh"}}))
+        self.track("tests/run-tests.sh", "echo core")
+        self.track("tests/run-all.sh", "echo extended")
+        self.run_map()
+        def commands():
+            return [w["command"] for w in tomllib.loads((self.out / "walks.toml").read_text())["walk"]]
+        self.assertEqual(commands(), ["npm test", "bash tests/run-all.sh"])
+        self.assertIn("tests/run-tests.sh", (self.out / "AGENTS.md").read_text())
+        self.track("tests/run-tests.sh", "echo changed")
+        self.assertIn("Review the source of npm test", self.run_map("--check", code=1).stderr)
+        (self.root / "tests/run-tests.sh").rename(self.root / "tests/retired.sh")
+        self.run_map()
+        self.assertEqual(commands(), ["bash tests/run-all.sh"])
+
     def test_same_checkout_has_same_bytes_under_another_name(self):
         self.run_map()
         original = {p.name: p.read_bytes() for p in self.out.iterdir()}

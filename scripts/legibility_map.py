@@ -8,10 +8,17 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
 from urllib.parse import quote
+
+try:
+    import tomllib
+except ImportError:
+    print("Claudux maps require Python 3.11 or newer. Check python3 --version.", file=sys.stderr)
+    sys.exit(2)
 
 SCHEMA = "claudux.legibility/2"
 MAP_NAMES = ("AGENTS.md", "llms.txt", "walks.toml", "legibility.json")
@@ -21,6 +28,7 @@ SOURCE_SUFFIXES = {
 }
 ENTRY_POINTS = {
     "tests/run-tests.sh": ("shell-tests", "bash tests/run-tests.sh"),
+    "tests/run-all.sh": ("shell-all", "bash tests/run-all.sh"),
     "tests/run_all.sh": ("shell-suite", "bash tests/run_all.sh"),
     "examples/demo.py": ("python-demo", "python3 examples/demo.py"),
 }
@@ -75,38 +83,67 @@ def inputs(root: Path, out: Path) -> dict[str, str]:
     return dict(sorted(files.items()))
 
 
-def detect_checks(root: Path, files: dict[str, str]) -> list[dict]:
+def discover(root: Path, files: dict[str, str]) -> tuple[list[dict], list[dict]]:
     checks = []
+    runtimes = []
+    wrappers = {command: path for path, (_, command) in ENTRY_POINTS.items()}
+    covered = set()
 
-    def add(name: str, command: str, source: str):
-        checks.append(dict(name=name, command=command, source=source, cwd=".", expect_exit=0))
+    def runtime(name: str, section: object, key: str, source: str):
+        version = section.get(key) if isinstance(section, dict) else None
+        # Only render simple version ranges. Manifests can contain arbitrary text.
+        if (isinstance(version, str) and re.fullmatch(r"[0-9.xX*<>=~^!,| -]{1,100}", version)
+                and re.search(r"[0-9]", version)):
+            runtimes.append(dict(name=name, version=version.strip(), source=source))
+
+    def add(name: str, command: str, source: str, **extra: str):
+        checks.append(dict(name=name, command=command, source=source, cwd=".", expect_exit=0, **extra))
+
+    if "pyproject.toml" in files:
+        with (root / "pyproject.toml").open("rb") as manifest:
+            runtime("Python", tomllib.load(manifest).get("project"), "requires-python", "pyproject.toml")
 
     if "package.json" in files:
         package = json.loads((root / "package.json").read_text(encoding="utf-8"))
         scripts = package.get("scripts", {}) if isinstance(package, dict) else None
         if not isinstance(scripts, dict):
             raise ValueError("expected a scripts object in package.json")
+        runtime("Node.js", package.get("engines"), "node", "package.json")
         manager = package.get("packageManager", "npm")
         if isinstance(manager, str) and manager.split("@", 1)[0] == "npm":
             for key, command in (("test", "npm test"), ("lint", "npm run lint")):
-                if isinstance(scripts.get(key), str) and scripts[key].strip():
+                script = scripts.get(key)
+                if not isinstance(script, str) or not script.strip():
+                    continue
+                target = wrappers.get(script.strip())
+                if target is None:
                     add("npm-" + key, command, "package.json")
+                elif target in files:
+                    add("npm-" + key, command, "package.json", entry_point=target)
+                    covered.add(target)
     for path, (name, command) in ENTRY_POINTS.items():
-        if path in files:
+        if path in files and path not in covered:
             add(name, command, path)
-    return checks
+    return checks, runtimes
 
 
 def build(root: Path, out: Path) -> dict[str, str]:
     files = inputs(root, out)
     digest = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
-    checks = detect_checks(root, files)
-    agents = ["# Repository map", "", f"Tracked inputs: {len(files)}", "",
-              "## Candidate checks", "",
-              "Review each command before running it from the checkout root. No command has been executed.", ""]
+    checks, runtimes = discover(root, files)
+    agents = ["# Repository map", "", f"Tracked inputs: {len(files)}", ""]
+    if runtimes:
+        agents.extend(["## Declared runtime requirements", ""])
+        agents.extend(f"- {r['name']} `{r['version']}` from `{r['source']}`" for r in runtimes)
+        agents.append("")
+    agents.extend(["## Candidate checks", "",
+                   "Review each command before running it from the checkout root. No command has been executed.", ""])
     walks = ["# Candidate checks relative to the repository root. Review before running.", ""]
     for check in checks:
-        agents.append(f"- `{check['command']}` from `{check['source']}`")
+        source = f"`{check['source']}`"
+        if "entry_point" in check:
+            source += f" via `{check['entry_point']}`"
+        agents.append(f"- `{check['command']}` from {source}")
         walks.extend(["[[walk]]", *(f"{k} = {json.dumps(v)}" for k, v in check.items()), ""])
     if not checks:
         agents.append("No checks recognized. Ask the project maintainer for the test command.")
@@ -123,7 +160,7 @@ def build(root: Path, out: Path) -> dict[str, str]:
     }
     generated = {name: hashlib.sha256(text.encode()).hexdigest() for name, text in artifacts.items()}
     payload = dict(schema=SCHEMA, source_digest=digest, file_count=len(files),
-                   files=files, walks=checks, generated=generated)
+                   files=files, runtimes=runtimes, walks=checks, generated=generated)
     artifacts["legibility.json"] = json.dumps(payload, indent=2) + "\n"
     return artifacts
 
@@ -147,12 +184,17 @@ def check_map(out: Path, artifacts: dict[str, str]) -> int:
         for name in sorted(changed):
             print(f"changed input: {name!r}", file=sys.stderr)
         checks = current["walks"]
-        affected = [check["command"] for check in checks if check["source"] in changed]
-        if old.get("walks") != checks:
+        affected = [check["command"] for check in checks
+                    if check["source"] in changed or check.get("entry_point") in changed]
+        runtime_changed = old.get("runtimes", []) != current["runtimes"]
+        if runtime_changed:
+            print("Declared runtime requirements changed. Check your local versions.", file=sys.stderr)
+        list_changed = old.get("walks") != checks
+        if list_changed:
             print("Candidate list changed. Review the new entry points.", file=sys.stderr)
-        elif affected:
+        if affected:
             print("Review the source of " + ", ".join(affected) + " before running it.", file=sys.stderr)
-        elif changed:
+        elif changed and not list_changed and not runtime_changed:
             print("No candidate entry point changed. Test results are unknown.", file=sys.stderr)
     return 1
 
