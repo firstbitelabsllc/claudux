@@ -149,6 +149,9 @@ jobs:
           git config --global user.email "ci@claudux.dev"
           git config --global user.name "CI"
 
+      - name: Check the offline repository map
+        run: python3 tests/test_legibility_map.py
+
       - name: Run core tests (run-tests.sh)
         run: bash tests/run-tests.sh
 

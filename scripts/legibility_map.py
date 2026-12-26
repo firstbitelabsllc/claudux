@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic agent-legibility map. No model call, no network."""
+"""Build or check a local map of tracked source and candidate commands. Never run them."""
 
 from __future__ import annotations
 
@@ -7,211 +7,194 @@ import argparse
 import hashlib
 import json
 import os
-import sys
 from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from urllib.parse import quote
 
-SKIP_DIRS = {
-    ".git",
-    "node_modules",
-    "docs",
-    ".vitepress",
-    "dist",
-    "coverage",
-    "__pycache__",
-    ".legible",
-}
-SKIP_FILES = {".git", ".DS_Store"}
+SCHEMA = "claudux.legibility/2"
 MAP_NAMES = ("AGENTS.md", "llms.txt", "walks.toml", "legibility.json")
-WALK_CANDIDATES = (
-    ("unit", "python3 scripts/legibility_map.py --help"),
-    ("shell-tests", "bash tests/run-tests.sh"),
-    ("python-demo", "python3 examples/demo.py"),
-)
+SOURCE_SUFFIXES = {
+    ".c", ".cpp", ".go", ".h", ".java", ".js", ".jsx", ".mjs", ".py", ".rb",
+    ".rs", ".sh", ".swift", ".ts", ".tsx", ".vue",
+}
+ENTRY_POINTS = {
+    "tests/run-tests.sh": ("shell-tests", "bash tests/run-tests.sh"),
+    "tests/run_all.sh": ("shell-suite", "bash tests/run_all.sh"),
+    "examples/demo.py": ("python-demo", "python3 examples/demo.py"),
+}
 
 
-def iter_source_files(root: Path) -> list[Path]:
-    files: list[Path] = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(name for name in dirnames if name not in SKIP_DIRS)
-        for name in sorted(filenames):
-            if name in SKIP_FILES:
-                continue
-            path = Path(dirpath) / name
-            if path.is_file():
-                files.append(path.relative_to(root))
-    return files
-
-
-def file_digest(root: Path, relative: Path) -> str:
-    digest = hashlib.sha256()
-    digest.update(relative.as_posix().encode())
-    digest.update(b"\0")
-    digest.update((root / relative).read_bytes())
-    return digest.hexdigest()
-
-
-def tree_digest(root: Path, files: list[Path]) -> str:
-    digest = hashlib.sha256()
-    for relative in files:
-        digest.update(file_digest(root, relative).encode())
-        digest.update(b"\n")
-    return digest.hexdigest()
-
-
-def detect_test_commands(root: Path) -> list[tuple[str, str]]:
-    walks: list[tuple[str, str]] = []
-    package = root / "package.json"
-    if package.is_file():
-        try:
-            data = json.loads(package.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            data = {}
-        scripts = data.get("scripts") or {}
-        if "test" in scripts:
-            walks.append(("npm-test", "npm test"))
-        if "lint" in scripts:
-            walks.append(("npm-lint", "npm run lint"))
-    if (root / "tests" / "run-tests.sh").is_file():
-        walks.append(("shell-tests", "bash tests/run-tests.sh"))
-    if (root / "examples" / "demo.py").is_file():
-        walks.append(("python-demo", "python3 examples/demo.py"))
-    if not walks:
-        walks.extend(WALK_CANDIDATES[:1])
-    # Preserve order, drop duplicate commands.
-    seen: set[str] = set()
-    unique: list[tuple[str, str]] = []
-    for name, command in walks:
-        if command in seen:
-            continue
-        seen.add(command)
-        unique.append((name, command))
-    return unique
-
-
-def render_agents(root: Path, files: list[Path], digest: str, walks: list[tuple[str, str]]) -> str:
-    top = sorted({path.parts[0] for path in files if path.parts})
-    lines = [
-        f"# {root.name}",
-        "",
-        "Generated agent map. Do not edit by hand; regenerate with",
-        "`python3 scripts/legibility_map.py`.",
-        "",
-        f"Source digest: `{digest}`",
-        "",
-        "## Top-level entries",
-        "",
-    ]
-    for name in top:
-        lines.append(f"- `{name}`")
-    lines.extend(["", "## Walks", ""])
-    for name, command in walks:
-        lines.append(f"- `{name}`: `{command}`")
-    lines.extend(
-        [
-            "",
-            "## Drift",
-            "",
-            "Run `python3 scripts/legibility_map.py --check` after source changes.",
-            "A stale map is a failed check, not a warning.",
-            "",
-        ]
-    )
-    return "\n".join(lines)
-
-
-def render_llms(root: Path, files: list[Path]) -> str:
-    lines = [
-        f"# {root.name}",
-        "",
-        "> Deterministic file index for coding agents.",
-        "",
-        "## Files",
-        "",
-    ]
-    for relative in files[:200]:
-        lines.append(f"- [{relative.as_posix()}]({relative.as_posix()})")
-    if len(files) > 200:
-        lines.append(f"- … {len(files) - 200} more files omitted")
-    lines.append("")
-    return "\n".join(lines)
-
-
-def render_walks(walks: list[tuple[str, str]]) -> str:
-    lines = ["# Generated walks. Each command is meant to be executed.", ""]
-    for name, command in walks:
-        lines.extend(
-            [
-                "[[walk]]",
-                f'name = "{name}"',
-                f'command = "{command}"',
-                "expect_exit = 0",
-                "",
-            ]
+def inputs(root: Path, out: Path) -> dict[str, str]:
+    """Use the Git index for membership, the working tree for content."""
+    def git(*args: str) -> bytes:
+        return subprocess.check_output(
+            ["git", "-C", str(root), *args],
+            env={"PATH": os.environ.get("PATH", os.defpath), "GIT_CONFIG_NOSYSTEM": "1",
+                 "GIT_CONFIG_GLOBAL": os.devnull, "GIT_OPTIONAL_LOCKS": "0"},
         )
-    return "\n".join(lines)
+
+    if git("rev-parse", "--show-prefix").strip():
+        raise ValueError("--root must be the top of a Git checkout")
+    files = {}
+    for entry in git("ls-files", "--stage", "-z").split(b"\0"):
+        if not entry:
+            continue
+        meta, raw = entry.split(b"\t", 1)
+        mode, _, stage = meta.split()
+        if stage != b"0":
+            raise ValueError("resolve Git conflicts before generating a map")
+        if mode not in (b"100644", b"100755"):
+            continue  # No symlink targets or submodules.
+        name = raw.decode("utf-8")
+        path = root / name
+        parts = Path(name).parts
+        if path.is_relative_to(out) or parts[0] in ("docs", "node_modules", "dist", ".legible"):
+            continue
+        workflow = name.startswith(".github/workflows/") and path.suffix in {".yml", ".yaml"}
+        if not workflow and (any(p.startswith(".") for p in parts) or not (
+            path.suffix in SOURCE_SUFFIXES or name in {"package.json", "pyproject.toml", "Makefile", "AGENTS.md"}
+            or parts[0] == "bin" and not path.suffix
+        )):
+            continue
+        if path.resolve() != path or not path.is_file():
+            continue
+        if not name.isprintable() or "`" in name:
+            raise ValueError("cannot render a path with control characters or backticks")
+        files[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return dict(sorted(files.items()))
 
 
-def build(root: Path) -> dict[str, str]:
-    files = iter_source_files(root)
-    digest = tree_digest(root, files)
-    walks = detect_test_commands(root)
-    payload = {
-        "schema": "claudux.legibility/1",
-        "root": root.name,
-        "source_digest": digest,
-        "file_count": len(files),
-        "walks": [{"name": name, "command": command} for name, command in walks],
+def detect_checks(root: Path, files: dict[str, str]) -> list[dict]:
+    checks = []
+
+    def add(name: str, command: str, source: str):
+        checks.append(dict(name=name, command=command, source=source, cwd=".", expect_exit=0))
+
+    if "package.json" in files:
+        package = json.loads((root / "package.json").read_text(encoding="utf-8"))
+        scripts = package.get("scripts", {}) if isinstance(package, dict) else None
+        if not isinstance(scripts, dict):
+            raise ValueError("expected a scripts object in package.json")
+        manager = package.get("packageManager", "npm")
+        if isinstance(manager, str) and manager.split("@", 1)[0] == "npm":
+            for key, command in (("test", "npm test"), ("lint", "npm run lint")):
+                if isinstance(scripts.get(key), str) and scripts[key].strip():
+                    add("npm-" + key, command, "package.json")
+    for path, (name, command) in ENTRY_POINTS.items():
+        if path in files:
+            add(name, command, path)
+    return checks
+
+
+def build(root: Path, out: Path) -> dict[str, str]:
+    files = inputs(root, out)
+    digest = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+    checks = detect_checks(root, files)
+    agents = ["# Repository map", "", f"Tracked inputs: {len(files)}", "",
+              "## Candidate checks", "",
+              "Review each command before running it from the checkout root. No command has been executed.", ""]
+    walks = ["# Candidate checks relative to the repository root. Review before running.", ""]
+    for check in checks:
+        agents.append(f"- `{check['command']}` from `{check['source']}`")
+        walks.extend(["[[walk]]", *(f"{k} = {json.dumps(v)}" for k, v in check.items()), ""])
+    if not checks:
+        agents.append("No checks recognized. Ask the project maintainer for the test command.")
+    agents.extend(["", "## Top-level entries", ""])
+    agents.extend(f"- `{item}`" for item in sorted({name.split('/')[0] for name in files}))
+    index = ["# Repository map", "", "> Local links to tracked inputs.", ""]
+    for name in files:
+        link = quote(Path(os.path.relpath(root / name, out)).as_posix())
+        index.append(f"- [`{name}`]({link})")
+    artifacts = {
+        "AGENTS.md": "\n".join(agents) + "\n",
+        "llms.txt": "\n".join(index) + "\n",
+        "walks.toml": "\n".join(walks),
     }
-    return {
-        "AGENTS.md": render_agents(root, files, digest, walks),
-        "llms.txt": render_llms(root, files),
-        "walks.toml": render_walks(walks),
-        "legibility.json": json.dumps(payload, indent=2) + "\n",
-        "_digest": digest,
-    }
+    generated = {name: hashlib.sha256(text.encode()).hexdigest() for name, text in artifacts.items()}
+    payload = dict(schema=SCHEMA, source_digest=digest, file_count=len(files),
+                   files=files, walks=checks, generated=generated)
+    artifacts["legibility.json"] = json.dumps(payload, indent=2) + "\n"
+    return artifacts
+
+
+def check_map(out: Path, artifacts: dict[str, str]) -> int:
+    stale = [name for name, text in artifacts.items()
+             if not (out / name).is_file() or (out / name).read_bytes() != text.encode()]
+    if not stale:
+        print("Map matches the tracked inputs. Candidate checks have not been run.")
+        return 0
+    print("legibility drift: " + ", ".join(stale), file=sys.stderr)
+    try:
+        old = json.loads((out / "legibility.json").read_bytes())
+    except (OSError, ValueError):
+        return 1
+    if isinstance(old, dict) and isinstance(old.get("files"), dict):
+        before = old["files"]
+        after = json.loads(artifacts["legibility.json"])["files"]
+        for name in sorted(before.keys() | after.keys()):
+            if before.get(name) != after.get(name):
+                print(f"changed input: {name!r}", file=sys.stderr)
+    return 1
+
+
+def destination(root: Path, output: Path) -> Path:
+    out = output.absolute()
+    if out.is_symlink() or any(p.is_symlink() for p in out.parents):
+        raise ValueError("refusing a symlinked output directory. Use the physical path instead.")
+    out = out.resolve()
+    if root.is_relative_to(out) or any(p.casefold() == ".git" for p in out.parts):
+        raise ValueError("choose a dedicated map directory outside Git metadata")
+    for name in MAP_NAMES:
+        file = out / name
+        if file.is_symlink() or (file.exists() and not file.is_file()):
+            raise ValueError(f"refusing non-regular output: {name}")
+    return out
 
 
 def write_map(out: Path, artifacts: dict[str, str]) -> None:
     out.mkdir(parents=True, exist_ok=True)
-    for name in MAP_NAMES:
-        (out / name).write_text(artifacts[name], encoding="utf-8")
-
-
-def check_map(out: Path, artifacts: dict[str, str]) -> int:
-    missing = [name for name in MAP_NAMES if not (out / name).is_file()]
-    if missing:
-        print(f"stale or missing map files: {', '.join(missing)}", file=sys.stderr)
-        return 1
-    current = json.loads((out / "legibility.json").read_text(encoding="utf-8"))
-    if current.get("source_digest") != artifacts["_digest"]:
-        print(
-            "legibility drift: source digest "
-            f"{artifacts['_digest']} != mapped {current.get('source_digest')}",
-            file=sys.stderr,
-        )
-        return 1
-    for name in MAP_NAMES:
-        if (out / name).read_text(encoding="utf-8") != artifacts[name]:
-            print(f"legibility drift: {name} does not match a fresh map", file=sys.stderr)
-            return 1
-    print(f"legibility clean: {artifacts['_digest']}")
-    return 0
+    if any(out.iterdir()):
+        marker = out / "legibility.json"
+        previous = json.loads(marker.read_bytes()) if marker.is_file() else None
+        if not isinstance(previous, dict) or previous.get("schema") != SCHEMA:
+            raise ValueError("choose an empty directory or an existing Claudux map")
+        generated = previous.get("generated")
+        if not isinstance(generated, dict):
+            raise ValueError("cannot verify the old map. Choose an empty directory.")
+        for name in MAP_NAMES[:-1]:
+            file = out / name
+            if file.exists() and hashlib.sha256(file.read_bytes()).hexdigest() != generated.get(name):
+                raise ValueError(f"preserving edited {name}. Generate to an empty directory and compare.")
+    # Replace only generated names. Never truncate a linked file in place.
+    with tempfile.TemporaryDirectory(dir=out) as staging:
+        for name, text in artifacts.items():
+            (Path(staging) / name).write_text(text, encoding="utf-8")
+        for name in MAP_NAMES:
+            os.replace(Path(staging) / name, out / name)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", default=".", type=Path)
-    parser.add_argument("--out", default=".legible", type=Path)
-    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--root", type=Path, default=Path.cwd(), help="Git checkout to map")
+    parser.add_argument("--out", type=Path, help="dedicated directory relative to the current directory (default: ROOT/.legible)")
+    parser.add_argument("--check", action="store_true", help="compare only, never write")
     args = parser.parse_args()
-    root = args.root.resolve()
-    artifacts = build(root)
-    if args.check:
-        return check_map(args.out, artifacts)
-    write_map(args.out, artifacts)
-    print(f"wrote {args.out} digest={artifacts['_digest']} files={json.loads(artifacts['legibility.json'])['file_count']}")
-    return 0
+    try:
+        root = args.root.resolve(strict=True)
+        out = destination(root, args.out or root / ".legible")
+        artifacts = build(root, out)
+        if args.check:
+            return check_map(out, artifacts)
+        write_map(out, artifacts)
+        data = json.loads(artifacts["legibility.json"])
+        print(f"Wrote {out} ({data['file_count']} inputs, {len(data['walks'])} candidate checks)")
+        return 0
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"Cannot map repository: {error}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())

@@ -1,88 +1,99 @@
-# Claudux 2027: agent-legibility compiler, or archive
+# Claudux in 2027
 
-Leo does not use Claudux today. The public product still generates VitePress
-sites. Coding agents in 2027 already read the repository. They do not read a
-static docs site. This note decides whether to reincarnate the repo or archive
-it, and records the smallest useful reincarnation if the proof holds.
+## Decision
 
-## What a 2027 developer hits in 60 seconds
+Test one job for a coding agent entering an unfamiliar checkout. **Find a real
+check, show the file that defines it, and tell the agent when the evidence
+has changed.** Keep the documentation generator available during the trial.
+A rename or a second documentation site would not answer this question.
 
-Measured on 2026-12-26 against public `main` (`ccf6d5b`) and the installed
-CLI:
+The baseline is a short hand-written `AGENTS.md`, `git ls-files` and the
+project's CI. A generator earns its upkeep only when it helps a new developer
+choose a working command more often or faster than that baseline.
 
-- `claudux check` passes when Node and a Claude CLI exist. That only proves
-  the generator can start.
-- `npx claudux` still resolves the stale npm package `1.1.1`. Current source
-  is `2.0.7`. A first install from npm is the wrong product.
-- The useful command, `claudux update`, spends model allowance to write
-  VitePress pages. Nothing in that loop emits `AGENTS.md`, `llms.txt`, or a
-  drift proof an agent can execute.
-- Open PRs `#168` and `#169` polish VitePress setup and Ctrl+C. They do not
-  change the product.
+## Try the prototype
 
-Stars: 4. Forks: 0. Leo's own fleet instructions live in `AGENTS.md` and
-skills, not in Claudux output.
+Use a Git checkout of this branch and Python 3.11 or newer. No install,
+account, model or network access is needed.
 
-## Why archival can still win
-
-Archive if any of these stay true after one bounded prototype:
-
-1. A committed hand-written `AGENTS.md` plus CI is cheaper to keep true than
-   a generator.
-2. The generator needs a model to say anything an agent cannot already read
-   from the tree.
-3. Nobody runs the drift check in CI.
-
-VitePress generation should not be the reason to keep the name. Agents and
-humans already have `README.md`. A second HTML site is maintenance without a
-reader.
-
-## Reincarnation that can earn the repo
-
-Keep the rails Claudux already got right: committed structure, bounded
-patches, hash guards, fail-closed path checks. Point them at agent maps
-instead of VitePress.
-
-The 2027 product is a deterministic compiler:
-
-| Output | Job |
-| --- | --- |
-| `AGENTS.md` | Short map: what this repo is, how to test, where the dangerous paths are |
-| `llms.txt` | Stable URLs and file list for tools that fetch a site index |
-| `walks.toml` | Named, executable checks (`command`, `cwd`, expected exit) |
-| `legibility.json` | SHA-256 of the inputs the map was built from |
-
-No model call is required for the first map. A model may propose wording
-later. Code owns the file list, the hashes, and the walk commands.
-
-`claudux check-legibility` fails CI when source files change and the map
-hashes do not. That is the drift proof VitePress never had.
-
-Rename is optional. The useful name is the job: an agent-legibility
-compiler. `claudux` can stay as the CLI if the README stops promising a docs
-site.
-
-## Prototype in this branch
-
-`scripts/legibility_map.py` is the deterministic slice:
-
-```bash
-python3 scripts/legibility_map.py --root . --out /tmp/claudux-legible
-python3 scripts/legibility_map.py --root . --out /tmp/claudux-legible --check
+```sh
+python3 scripts/legibility_map.py
+cat .legible/AGENTS.md
+python3 scripts/legibility_map.py --check
 ```
 
-It writes the four artifacts from the tree and CI files only. `--check`
-rebuilds the input hash and fails if the committed map is stale.
+Read the source beside each proposed command before you run it. For example,
+this repository lists `npm test` from `package.json`. That script runs only
+the core suite. A maintainer can see why passing it would leave other checks
+open. The mapper never runs candidate commands or claims they passed.
 
-This is not a release, not a rename, and not a VitePress rewrite.
+To watch the check catch an edit without changing your checkout, run
+`python3 tests/test_legibility_map.py`. The tests create disposable Git
+projects. They add and remove check entry points, change a source file, edit
+the generated instructions and try to redirect writes through symbolic links.
 
-## Decision rule
+## What the files mean
 
-- If the prototype maps this repo and a second repo, and `--check` fails
-  after a planted source edit, reincarnate along this path and stop
-  generating VitePress by default.
-- If the maps are no better than the existing `AGENTS.md` / `README.md`,
-  archive the GitHub repo and leave the last release tagged.
+| Local file under `.legible/` | What an agent gets |
+| --- | --- |
+| `AGENTS.md` | A short directory map and each candidate command with its source. Open it explicitly. The root instructions stay in place. |
+| `llms.txt` | Local links from the map to the indexed files. Nothing is uploaded or served. |
+| `walks.toml` | Candidate checks with a name, command, source, working directory relative to the checkout, and expected exit code. |
+| `legibility.json` | The input paths and content hashes, the combined digest, and hashes of the generated text files. |
 
-Do not publish npm, Homebrew, or a GitHub Release for this work without
-Leo's word.
+Git's index determines membership. The working files supply the bytes, so
+an unstaged edit counts. Inputs include selected source extensions, root
+manifests and GitHub workflows. The prototype skips untracked files, links,
+submodules, the selected output directory, root docs and generated directories.
+It hashes workflows but does not interpret their jobs. The small command
+detector recognizes npm test and lint scripts, two shell suite paths and a
+Python demo. An unrecognized project gets an empty list.
+
+Use `--root PATH` for another checkout. `--out PATH` is relative to the
+calling directory. Choose an empty directory on a physical path with no
+symbolic links. Keep maps local because filenames alone can be sensitive.
+If a person edited a generated text file, write to a different empty directory
+and compare the two before replacing anything.
+
+| Exit | Meaning of `--check` |
+| --- | --- |
+| 0 | All four files match the selected inputs. |
+| 1 | A file is missing or stale. The report names changed inputs when the previous manifest is readable. |
+| 2 | The checkout, output path or input format cannot be used safely. |
+
+A source edit can change a hash without changing a command. Enforcing every
+such change in CI would create work for routine edits. Keep this first check
+advisory. The next version should distinguish a changed command or missing
+source from a change to the code that command tests.
+
+## How to decide whether to keep it
+
+1. **Measure discovery.** Use five different repositories and two unfamiliar
+   tasks per repository. Give fresh sessions the same commit and task. Half
+   start with the baseline and half with the map, then swap on the second
+   task. Record time to the first relevant command and whether its expected
+   tests actually ran. A zero-test result fails. Save only the revision,
+   command, duration, test count and result locally.
+2. **Prove the difference.** Plant a renamed test script, a removed entry
+   point and a harmless implementation-only edit in disposable copies.
+   Require both broken entry points to be identified for every repository.
+   The harmless edit must not become a blocking instruction change.
+3. **Earn continued maintenance.** Continue only if at least two independent
+   maintainers use the check on two subsequent changes each, the map gets
+   at least four of five tasks right in under a minute, and its median time
+   to a correct command is at least 30% lower without a lower success rate.
+   These are proposed thresholds. The automated tests establish file and
+   drift behavior only.
+
+If the trial succeeds, add a local `claudux map` command with an explicit
+`--check` mode. Let maintainers approve a small list of checks and attach a
+CI result with its exact revision, command, exit code and test count. Reject
+a result from another revision. Reuse the existing patcher's protection for
+handwritten sections. Keep command execution in the project's test runner.
+
+If the trial fails, fold any useful checks into each project's existing CI.
+Document the last working source revision, how to preserve pinned sections,
+and how to remove local generated maps. Leave tags and history available.
+After maintainer approval, mark the repository read-only and point existing
+users to the migration note. Package deprecation and distribution changes
+need separate approval.
