@@ -61,10 +61,12 @@ and compare the two before replacing anything.
 | 1 | A file is missing or stale. The report names changed inputs when the previous manifest is readable. |
 | 2 | The checkout, output path or input format cannot be used safely. |
 
-A source edit can change a hash without changing a command. Enforcing every
-such change in CI would create work for routine edits. Keep this first check
-advisory. The next version should distinguish a changed command or missing
-source from a change to the code that command tests.
+Keep this first check advisory. When a map goes stale, the report distinguishes
+a changed command list, a changed file that defines a command, and an edit
+elsewhere. For example, changing the script behind `npm test` warrants review
+even though the command looks the same. Any edit to its `package.json` triggers
+that reminder. A routine change to application code still makes the map stale.
+It should never block a merge on its own.
 
 ## How to decide whether to keep it
 
@@ -80,7 +82,7 @@ source from a change to the code that command tests.
    The harmless edit must not become a blocking instruction change.
 3. **Earn continued maintenance.** Continue only if at least two independent
    maintainers use the check on two subsequent changes each, the map gets
-   at least four of five tasks right in under a minute, and its median time
+   at least eight of ten tasks right in under a minute, and its median time
    to a correct command is at least 30% lower without a lower success rate.
    These are proposed thresholds. The automated tests establish file and
    drift behavior only.

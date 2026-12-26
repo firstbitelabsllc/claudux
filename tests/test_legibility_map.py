@@ -48,7 +48,9 @@ class LegibilityMapTests(unittest.TestCase):
         self.run_map()
         self.run_map("--check")
         (self.root / "src/app.py").write_text("print(2)\n")
-        self.assertIn("src/app.py", self.run_map("--check", code=1).stderr)
+        report = self.run_map("--check", code=1).stderr
+        self.assertIn("src/app.py", report)
+        self.assertIn("No candidate entry point changed", report)
         self.run_map()
         (self.out / "AGENTS.md").write_text("outdated")
         self.assertIn("AGENTS.md", self.run_map("--check", code=1).stderr)
@@ -56,7 +58,19 @@ class LegibilityMapTests(unittest.TestCase):
     def test_custom_output_stays_clean_even_when_tracked(self):
         self.out = self.root / "agent-map"
         self.run_map()
+        self.track("agent-map/extra.py", "print('not an input')")
         self.git("add", "agent-map")
+        self.run_map("--check")
+
+    def test_case_aliases_cannot_select_the_checkout_or_index_the_map(self):
+        alias = self.tmp / "PROJECT"
+        if not alias.exists():
+            self.skipTest("case-sensitive filesystem")
+        self.out = alias
+        self.run_map("--check", code=2)
+        self.out = alias / "AGENT-MAP"
+        self.run_map()
+        self.track("agent-map/extra.py", "print('not an input')")
         self.run_map("--check")
 
     def test_index_links_work_from_both_output_locations(self):
@@ -139,6 +153,22 @@ class LegibilityMapTests(unittest.TestCase):
         self.assertEqual(list(other.iterdir()), [])
         self.run_map("--check", code=2)
 
+    def test_missing_component_before_dotdot_cannot_hide_a_symlink(self):
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (self.root / "link").symlink_to(outside, target_is_directory=True)
+        self.out = self.root / "missing" / ".." / "link" / "sub"
+        self.run_map(code=2)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.run_map("--check", code=2)
+        self.assertFalse((self.root / "missing").exists())
+
+    def test_check_and_write_both_refuse_a_file_as_output_directory(self):
+        self.out.write_text("keep this file")
+        self.run_map("--check", code=2)
+        self.run_map(code=2)
+        self.assertEqual(self.out.read_text(), "keep this file")
+
     def test_input_membership_uses_the_target_checkout_even_inside_a_hook(self):
         self.run_map()
         with patch.dict(os.environ, {"GIT_INDEX_FILE": str(self.tmp / "other-index")}):
@@ -149,12 +179,21 @@ class LegibilityMapTests(unittest.TestCase):
         self.run_map()
         self.assertEqual(json.loads((self.out / "legibility.json").read_text())["walks"], [])
 
+    def test_changed_script_is_reported_even_if_the_command_keeps_its_name(self):
+        self.track("package.json", json.dumps({"scripts": {"test": "node --test"}}))
+        self.run_map()
+        self.track("package.json", json.dumps({"scripts": {"test": "touch executed"}}))
+        report = self.run_map("--check", code=1).stderr
+        self.assertIn("Review the source of npm test", report)
+        self.assertFalse((self.root / "executed").exists())
+
     def test_staged_deletion_and_new_check_have_specific_diagnostics(self):
         self.track("examples/demo.py", "print(1)")
         self.run_map()
         self.git("rm", "-q", "--cached", "-f", "examples/demo.py")
         self.track("tests/run-tests.sh", "exit 0")
         drift = self.run_map("--check", code=1)
+        self.assertIn("Candidate list changed", drift.stderr)
         self.assertIn("examples/demo.py", drift.stderr)
         self.assertIn("tests/run-tests.sh", drift.stderr)
         self.run_map()

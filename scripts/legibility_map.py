@@ -26,6 +26,15 @@ ENTRY_POINTS = {
 }
 
 
+def within(path: Path, directory: Path) -> bool:
+    """Compare physical paths, including alternate case on macOS volumes."""
+    if path.is_relative_to(directory):
+        return True
+    if len(path.parts) < len(directory.parts) or not directory.is_dir():
+        return False
+    return directory.samefile(Path(*path.parts[:len(directory.parts)]))
+
+
 def inputs(root: Path, out: Path) -> dict[str, str]:
     """Use the Git index for membership, the working tree for content."""
     def git(*args: str) -> bytes:
@@ -50,7 +59,7 @@ def inputs(root: Path, out: Path) -> dict[str, str]:
         name = raw.decode("utf-8")
         path = root / name
         parts = Path(name).parts
-        if path.is_relative_to(out) or parts[0] in ("docs", "node_modules", "dist", ".legible"):
+        if parts[0] in ("docs", "node_modules", "dist", ".legible"):
             continue
         workflow = name.startswith(".github/workflows/") and path.suffix in {".yml", ".yaml"}
         if not workflow and (any(p.startswith(".") for p in parts) or not (
@@ -58,7 +67,7 @@ def inputs(root: Path, out: Path) -> dict[str, str]:
             or parts[0] == "bin" and not path.suffix
         )):
             continue
-        if path.resolve() != path or not path.is_file():
+        if path.resolve() != path or not path.is_file() or within(path, out):
             continue
         if not name.isprintable() or "`" in name:
             raise ValueError("cannot render a path with control characters or backticks")
@@ -132,19 +141,34 @@ def check_map(out: Path, artifacts: dict[str, str]) -> int:
         return 1
     if isinstance(old, dict) and isinstance(old.get("files"), dict):
         before = old["files"]
-        after = json.loads(artifacts["legibility.json"])["files"]
-        for name in sorted(before.keys() | after.keys()):
-            if before.get(name) != after.get(name):
-                print(f"changed input: {name!r}", file=sys.stderr)
+        current = json.loads(artifacts["legibility.json"])
+        after = current["files"]
+        changed = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
+        for name in sorted(changed):
+            print(f"changed input: {name!r}", file=sys.stderr)
+        checks = current["walks"]
+        affected = [check["command"] for check in checks if check["source"] in changed]
+        if old.get("walks") != checks:
+            print("Candidate list changed. Review the new entry points.", file=sys.stderr)
+        elif affected:
+            print("Review the source of " + ", ".join(affected) + " before running it.", file=sys.stderr)
+        elif changed:
+            print("No candidate entry point changed. Test results are unknown.", file=sys.stderr)
     return 1
 
 
 def destination(root: Path, output: Path) -> Path:
-    out = output.absolute()
-    if out.is_symlink() or any(p.is_symlink() for p in out.parents):
-        raise ValueError("refusing a symlinked output directory. Use the physical path instead.")
-    out = out.resolve()
-    if root.is_relative_to(out) or any(p.casefold() == ".git" for p in out.parts):
+    # Check each component before descending. A missing directory followed
+    # by ".." can hide a later symlink from checks on the original path.
+    absolute = output.absolute()
+    out = Path(absolute.anchor)
+    for part in absolute.parts[1:]:
+        out = out.parent if part == ".." else out / part
+        if out.is_symlink():
+            raise ValueError("refusing a symlinked output directory. Use the physical path instead.")
+        if out.exists() and not out.is_dir():
+            raise ValueError("the output path must be a directory")
+    if within(root, out) or any(p.casefold() == ".git" for p in out.parts):
         raise ValueError("choose a dedicated map directory outside Git metadata")
     for name in MAP_NAMES:
         file = out / name
