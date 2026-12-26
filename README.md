@@ -11,11 +11,28 @@ Claudux builds VitePress documentation using the CLI you are logged into.
 Commit a manifest to choose which sections may change and which must stay
 byte-for-byte intact. Review the resulting diff before you commit.
 
+[Try the offline map](#try-the-offline-map) ·
 [Try it with your coding agent](#try-it-with-your-coding-agent) ·
 [Read the guide](https://firstbitelabsllc.github.io/claudux/) ·
 [Report a problem](https://github.com/firstbitelabsllc/claudux/issues)
 
 ![An authenticated Codex run updates the API section while preserving the source, pinned Quick start, and original fixture.](docs/public/claudux-demo.png)
+
+## Try the offline map
+
+From this Git checkout, use Python 3.11+ to see the project's declared
+runtime versions, candidate checks and the files that define them.
+The prototype uses no model or network.
+
+```sh
+python3 scripts/legibility_map.py
+cat .legible/AGENTS.md
+python3 scripts/legibility_map.py --check
+```
+
+The map lives in an ignored directory. The check verifies that it still
+matches the source. Run the listed commands separately to test your project.
+See the [2027 trial and archive criteria](evidence/2027-reincarnation.md).
 
 ## Try it with your coding agent
 
