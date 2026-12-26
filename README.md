@@ -88,5 +88,5 @@ out-of-bounds write, and the resulting docs build.
 ## Keep going
 
 [Commands](docs/guide/commands.md) · [Configuration](docs/guide/configuration.md) ·
-[Architecture](ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) ·
-[Security](SECURITY.md) · [MIT license](LICENSE)
+[Architecture](ARCHITECTURE.md) · [2027 reincarnation](docs/2027-reincarnation.md) ·
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT license](LICENSE)
