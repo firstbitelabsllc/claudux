@@ -2046,20 +2046,17 @@ const changedFiles = (process.env.CLAUDUX_CHANGED_FILES || '')
 
 function patternToRegExp(pattern) {
   const escaped = pattern
-    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-    .replace(/\*\*/g, '\u0000')
-    .replace(/\*/g, '[^/]*')
-    .replace(/\u0000/g, '.*');
+    .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+    .replace(/(?<=^|\/)\*\*\/|\*\*|\*/g, wildcard => {
+      if (wildcard === '**/') return '(?:[^/]+/)*';
+      return wildcard === '**' ? '.*' : '[^/]*';
+    });
   return new RegExp(`^${escaped}$`);
 }
 
-function matches(pattern, file) {
-  if (pattern.endsWith('/**')) {
-    // slice(0, -2) keeps the trailing '/' so 'docs/**' matches 'docs/x' but
-    // NOT sibling paths like 'docs-structure.json' (slicing -3 dropped the /).
-    return file.startsWith(pattern.slice(0, -2));
-  }
-  return patternToRegExp(pattern).test(file);
+function matchingFiles(files, patterns) {
+  const rules = patterns.map(patternToRegExp);
+  return files.filter(file => rules.some(rule => rule.test(file)));
 }
 
 function defaultIndexPath() {
@@ -2111,8 +2108,7 @@ for (const note of expanded.notes) {
 }
 
 for (const page of manifest.pages || []) {
-  const pagePatterns = page.source_patterns || [];
-  const pageHits = expanded.files.filter(file => pagePatterns.some(pattern => matches(pattern, file)));
+  const pageHits = matchingFiles(expanded.files, page.source_patterns || []);
   if (pageHits.length > 0) {
     pages.push({
       page_id: page.id,
@@ -2123,8 +2119,7 @@ for (const page of manifest.pages || []) {
   }
 
   for (const section of page.sections || []) {
-    const sectionPatterns = section.source_patterns || [];
-    const sectionHits = expanded.files.filter(file => sectionPatterns.some(pattern => matches(pattern, file)));
+    const sectionHits = matchingFiles(expanded.files, section.source_patterns || []);
     if (sectionHits.length > 0) {
       sections.push({
         page_id: page.id,
