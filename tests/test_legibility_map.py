@@ -237,6 +237,13 @@ class LegibilityMapTests(unittest.TestCase):
         self.run_map("--check", code=1)
         self.assertEqual((self.out / "legibility.json").read_text(), "{")
 
+    def test_malformed_manifest_fails_before_replacing_existing_map(self):
+        self.run_map()
+        before = {path.name: path.read_bytes() for path in self.out.iterdir()}
+        self.track("package.json", '{"scripts":')
+        self.run_map("--check", code=2)
+        self.assertEqual(before, {path.name: path.read_bytes() for path in self.out.iterdir()})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
