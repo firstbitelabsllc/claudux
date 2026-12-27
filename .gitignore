@@ -50,3 +50,4 @@ secrets/
 # claudux incremental update checkpoint (local per-dev)
 .claudux-state.json
 .claudux/index/
+/.legible/
