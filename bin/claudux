@@ -602,7 +602,7 @@ main() {
 }
 
 # Handle interrupts gracefully
-trap 'echo ""; echo "Script interrupted" >&2; kill 0; exit 130' INT TERM QUIT
+trap 'trap "" INT TERM QUIT; echo ""; echo "Script interrupted" >&2; kill 0; exit 130' INT TERM QUIT
 
 # Run main function directly (always verbose by default downstream)
 main "$@"
