@@ -25,7 +25,7 @@ printf 'docs:dev\n'
 STUB
 chmod +x "$STUB_BIN/npm"
 
-for signal in INT TERM; do
+for signal in INT TERM QUIT; do
     export PREVIEW_READY="$TEST_TMP_ROOT/ready-$signal"
     output_file="$TEST_TMP_ROOT/output-$signal"
     set -m
