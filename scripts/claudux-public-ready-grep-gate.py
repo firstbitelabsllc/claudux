@@ -8,6 +8,7 @@ not ship in a public OSS repo. Self + hermetic test fixtures are denylisted.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -76,7 +77,10 @@ def tracked_files() -> list[Path]:
 def scan_file(rel: Path) -> list[str]:
     path = ROOT / rel
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        if path.is_symlink():
+            text = os.readlink(path)
+        else:
+            text = path.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
         return [f"{rel}: unreadable ({exc})"]
     hits: list[str] = []
@@ -88,11 +92,21 @@ def scan_file(rel: Path) -> list[str]:
 
 
 def scan_commit_metadata(range_spec: str | None) -> list[str]:
-    """Scan author/committer emails (+ Co-authored-by) for the given range or HEAD."""
-    if range_spec:
-        args = ["git", "-C", str(ROOT), "log", "--format=%ae%n%ce%n%b", range_spec]
+    """Scan author/committer emails, subjects, and bodies for the given range or HEAD."""
+    if range_spec is not None:
+        if not range_spec or range_spec.startswith("-"):
+            return [f"commit metadata: invalid --range {range_spec!r}"]
+        args = [
+            "git",
+            "-C",
+            str(ROOT),
+            "log",
+            "--format=%ae%n%ce%n%s%n%b",
+            "--end-of-options",
+            range_spec,
+        ]
     else:
-        args = ["git", "-C", str(ROOT), "log", "-1", "--format=%ae%n%ce%n%b"]
+        args = ["git", "-C", str(ROOT), "log", "-1", "--format=%ae%n%ce%n%s%n%b"]
     try:
         blob = subprocess.check_output(args, text=True, errors="replace")
     except subprocess.CalledProcessError as exc:
@@ -113,6 +127,9 @@ def scan_commit_metadata(range_spec: str | None) -> list[str]:
     for line in lines:
         if AI_GENERATION_FOOTER_PATTERN.match(line) and AI_IDENTITY_PATTERN.search(line):
             hits.append(f"commit metadata: AI generation footer {line.strip()[:160]}")
+        for label, pattern in PRIVACY_PATTERNS:
+            if pattern.search(line):
+                hits.append(f"commit metadata: {label}: {line.strip()[:160]}")
 
     # First two lines of each commit block are %ae / %ce when format is per-commit;
     # for simplicity collect every bare email-looking token + coauthor trailers.
@@ -148,7 +165,7 @@ def main() -> int:
     hits: list[str] = []
     for rel in tracked_files():
         hits.extend(scan_file(rel))
-    if args.metadata:
+    if args.metadata or args.range is not None:
         hits.extend(scan_commit_metadata(args.range))
 
     if hits:
