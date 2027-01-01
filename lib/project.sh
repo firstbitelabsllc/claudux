@@ -1,20 +1,60 @@
 #!/bin/bash
 # Project detection and configuration utilities
 
-# Extract a string value for KEY from FILE without jq. Scans the "project"
-# object first (claudux.json nests config under it) and falls back to the whole
-# file, so a minified or flat document still resolves. Prints nothing when the
-# key is absent.
+# Emit a warning through warn() if loaded, else stderr.
+_project_config_warn() {
+    if declare -F warn >/dev/null 2>&1 || command -v warn &> /dev/null; then
+        warn "$1"
+    else
+        echo "warning: $1" >&2
+    fi
+}
+
+# Extract a string value for KEY from FILE without jq.
+# Usage: json_string_value_no_jq <key> <file> [section]
+# Defaults section to "project" (matching claudux.json). Pass "" for flat files
+# like .claudux.json. Uses Node.js JSON.parse when available so minified JSON,
+# nested objects, and unrelated sibling sections never collide; exits 2 if the
+# file contains invalid JSON.
 json_string_value_no_jq() {
-    local key="$1" file="$2" value=""
+    local key="$1" file="$2" section="${3-project}" value=""
 
-    value=$(awk -v pat="\"$key\"[[:space:]]*:" '
-        /"project"[[:space:]]*:/ { inproj = 1 }
-        inproj && $0 ~ pat { print; exit }
-        inproj && /^[[:space:]]*}/ { exit }
-    ' "$file" 2>/dev/null | sed -n "s/.*\"$key\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -1)
+    if command -v node >/dev/null 2>&1; then
+        node -e '
+const fs = require("node:fs");
+const [file, section, key] = process.argv.slice(1);
+let data;
+try {
+  data = JSON.parse(fs.readFileSync(file, "utf8"));
+} catch {
+  process.exit(2);
+}
+if (!data || typeof data !== "object" || Array.isArray(data)) {
+  process.exit(0);
+}
+const container = section
+  ? (data[section] && typeof data[section] === "object" && !Array.isArray(data[section]) ? data[section] : null)
+  : data;
+if (container && typeof container[key] === "string") {
+  process.stdout.write(container[key]);
+}
+' "$file" "$section" "$key" 2>/dev/null
+        return $?
+    fi
 
-    if [[ -z "$value" ]]; then
+    if [[ -n "$section" ]]; then
+        value=$(awk -v sec="\"$section\"[[:space:]]*:" -v pat="\"$key\"[[:space:]]*:" '
+            $0 ~ sec { insec = 1; depth = 0 }
+            insec {
+                line = $0
+                if (depth == 1 && line ~ pat) { print line; exit }
+                opens = gsub(/\{/, "{", line)
+                closes = gsub(/\}/, "}", line)
+                depth += opens - closes
+                if (depth <= 0) { exit }
+            }
+        ' "$file" 2>/dev/null | sed -n "s/.*\"$key\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -1)
+    else
         value=$(sed -n "s/.*\"$key\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$file" 2>/dev/null | head -1)
     fi
 
@@ -26,32 +66,59 @@ load_project_config() {
     PROJECT_NAME="Your Project"
     PROJECT_TYPE="generic"
     PROJECT_MODEL=""
-    
+
+    local parsed="" rc=0
+
     # Try claudux.json first
     if [[ -f "claudux.json" ]]; then
         if command -v jq &> /dev/null; then
-            PROJECT_NAME=$(jq -r '.project.name // "Your Project"' claudux.json 2>/dev/null || echo "Your Project")
-            PROJECT_TYPE=$(jq -r '.project.type // "generic"' claudux.json 2>/dev/null || echo "generic")
-            PROJECT_MODEL=$(jq -r '.project.model // empty' claudux.json 2>/dev/null || echo "")
+            if ! jq -e . claudux.json >/dev/null 2>&1; then
+                _project_config_warn "Invalid JSON in claudux.json; falling back to defaults."
+            else
+                parsed=$(jq -r 'if (.project | type) == "object" and (.project.name | type) == "string" then .project.name else empty end' claudux.json 2>/dev/null || echo "")
+                if [[ -n "$parsed" ]]; then PROJECT_NAME="$parsed"; fi
+                parsed=$(jq -r 'if (.project | type) == "object" and (.project.type | type) == "string" then .project.type else empty end' claudux.json 2>/dev/null || echo "")
+                if [[ -n "$parsed" ]]; then PROJECT_TYPE="$parsed"; fi
+                parsed=$(jq -r 'if (.project | type) == "object" and (.project.model | type) == "string" then .project.model else empty end' claudux.json 2>/dev/null || echo "")
+                if [[ -n "$parsed" ]]; then PROJECT_MODEL="$parsed"; fi
+            fi
         else
-            # jq is optional, so parse the handful of scalars we need directly;
-            # without this an explicit project.model would silently degrade to
-            # the sonnet default.
-            local parsed
-            parsed=$(json_string_value_no_jq "name" claudux.json)
-            if [[ -n "$parsed" ]]; then PROJECT_NAME="$parsed"; fi
-            parsed=$(json_string_value_no_jq "type" claudux.json)
-            if [[ -n "$parsed" ]]; then PROJECT_TYPE="$parsed"; fi
-            parsed=$(json_string_value_no_jq "model" claudux.json)
-            if [[ -n "$parsed" ]]; then PROJECT_MODEL="$parsed"; fi
+            # jq is optional, so parse the scalars we need via Node.js (or awk fallback).
+            parsed=$(json_string_value_no_jq "name" claudux.json "project") || rc=$?
+            if [[ $rc -eq 2 ]]; then
+                _project_config_warn "Invalid JSON in claudux.json; falling back to defaults."
+            else
+                if [[ -n "$parsed" ]]; then PROJECT_NAME="$parsed"; fi
+                parsed=$(json_string_value_no_jq "type" claudux.json "project") || true
+                if [[ -n "$parsed" ]]; then PROJECT_TYPE="$parsed"; fi
+                parsed=$(json_string_value_no_jq "model" claudux.json "project") || true
+                if [[ -n "$parsed" ]]; then PROJECT_MODEL="$parsed"; fi
+            fi
         fi
     # Fallback to .claudux.json
     elif [[ -f ".claudux.json" ]]; then
         if command -v jq &> /dev/null; then
-            PROJECT_NAME=$(jq -r '.name // "Your Project"' .claudux.json 2>/dev/null || echo "Your Project")
-            PROJECT_TYPE=$(jq -r '.type // empty' .claudux.json 2>/dev/null || echo "")
-        elif grep -q '"name"' .claudux.json 2>/dev/null; then
-            PROJECT_NAME=$(grep '"name"' .claudux.json | sed 's/.*"name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/' 2>/dev/null || echo "Your Project")
+            if ! jq -e . .claudux.json >/dev/null 2>&1; then
+                _project_config_warn "Invalid JSON in .claudux.json; falling back to defaults."
+            else
+                parsed=$(jq -r 'if (type == "object") and (.name | type) == "string" then .name else empty end' .claudux.json 2>/dev/null || echo "")
+                if [[ -n "$parsed" ]]; then PROJECT_NAME="$parsed"; fi
+                parsed=$(jq -r 'if (type == "object") and (.type | type) == "string" then .type else empty end' .claudux.json 2>/dev/null || echo "")
+                if [[ -n "$parsed" ]]; then PROJECT_TYPE="$parsed"; fi
+                parsed=$(jq -r 'if (type == "object") and (.model | type) == "string" then .model else empty end' .claudux.json 2>/dev/null || echo "")
+                if [[ -n "$parsed" ]]; then PROJECT_MODEL="$parsed"; fi
+            fi
+        else
+            parsed=$(json_string_value_no_jq "name" .claudux.json "") || rc=$?
+            if [[ $rc -eq 2 ]]; then
+                _project_config_warn "Invalid JSON in .claudux.json; falling back to defaults."
+            else
+                if [[ -n "$parsed" ]]; then PROJECT_NAME="$parsed"; fi
+                parsed=$(json_string_value_no_jq "type" .claudux.json "") || true
+                if [[ -n "$parsed" ]]; then PROJECT_TYPE="$parsed"; fi
+                parsed=$(json_string_value_no_jq "model" .claudux.json "") || true
+                if [[ -n "$parsed" ]]; then PROJECT_MODEL="$parsed"; fi
+            fi
         fi
     fi
     
