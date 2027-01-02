@@ -25,6 +25,21 @@ warn() { printf 'warning: %s\n' "$*" >&2; }
 die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
+# --- validate CLAUDUX_REF before passing it to git or URLs ---
+validate_ref() {
+  if [ "$#" -gt 0 ]; then
+    ref_val="$1"
+  else
+    ref_val="$REF"
+  fi
+  [ -n "$ref_val" ] || die "CLAUDUX_REF must not be empty."
+  case "$ref_val" in
+    -*|/*|*/|*//*|*..*|*@\{*|*.|*.lock|*[![:alnum:]._/-]*)
+      die "Invalid CLAUDUX_REF='$ref_val': must be a safe git branch, tag, or commit SHA."
+      ;;
+  esac
+}
+
 # --- prerequisite: Node.js 18+ (claudux uses node for deterministic hashing) ---
 check_node() {
   have node || die "Node.js 18+ is required but 'node' was not found. Install Node 18 or newer, then re-run this installer."
@@ -40,22 +55,30 @@ check_node() {
 
 # --- fetch (or update) the source tree ---
 install_source() {
-  mkdir -p "$(dirname "$DATA_DIR")"
+  validate_ref "$REF"
+  [ ! -L "$DATA_DIR" ] || die "Refusing to install into symlink: $DATA_DIR"
+  parent_dir=$(dirname "$DATA_DIR")
+  mkdir -p "$parent_dir"
   if have git; then
     if [ -d "$DATA_DIR/.git" ]; then
       info "Updating claudux in $DATA_DIR ..."
-      git -C "$DATA_DIR" fetch --quiet --depth 1 origin "$REF"
-      git -C "$DATA_DIR" reset --hard --quiet FETCH_HEAD
+      if git -C "$DATA_DIR" fetch --quiet --depth 1 origin -- "$REF" 2>/dev/null \
+        || git -C "$DATA_DIR" fetch --quiet origin -- "$REF"; then
+        git -C "$DATA_DIR" reset --hard --quiet FETCH_HEAD
+      else
+        die "Could not fetch CLAUDUX_REF='$REF' from $REPO. The ref may not exist, or the network or credentials failed (check: git ls-remote --heads --tags $GIT_URL). Leaving existing install untouched."
+      fi
     else
       info "Cloning $REPO ($REF) into $DATA_DIR ..."
       rm -rf "$DATA_DIR"
       if [ "$REF" = "main" ]; then
         git clone --quiet --depth 1 --branch "$REF" "$GIT_URL" "$DATA_DIR"
       else
-        # A pinned ref must install that ref or fail — never silently fall back to main.
+        # A pinned ref must install that ref or fail - never silently fall back to main.
         git clone --quiet --depth 1 --branch "$REF" "$GIT_URL" "$DATA_DIR" 2>/dev/null || {
+          rm -rf "$DATA_DIR"
           git clone --quiet "$GIT_URL" "$DATA_DIR"
-          if git -C "$DATA_DIR" fetch --quiet origin "$REF" 2>/dev/null \
+          if git -C "$DATA_DIR" fetch --quiet origin -- "$REF" 2>/dev/null \
             && git -C "$DATA_DIR" checkout --quiet FETCH_HEAD; then
             :
           else
@@ -69,13 +92,29 @@ install_source() {
     have tar || die "Found curl but not tar; cannot extract the download. Install git or tar and re-run."
     info "Downloading $REPO ($REF) tarball (git not found) ..."
     tmp=$(mktemp -d)
-    trap 'rm -rf "$tmp"' EXIT INT TERM
+    stage_dir=$(mktemp -d "$parent_dir/.claudux-stage.XXXXXX")
+    trap 'rm -rf "$tmp" "$stage_dir"' EXIT INT TERM
     curl -fsSL "$TARBALL_URL" -o "$tmp/claudux.tar.gz" || die "Download failed: $TARBALL_URL"
     tar -xzf "$tmp/claudux.tar.gz" -C "$tmp" || die "Failed to extract the claudux tarball."
     extracted=$(find "$tmp" -maxdepth 1 -type d -name 'claudux-*' | head -n 1)
     [ -n "$extracted" ] || die "Could not locate the extracted claudux directory."
-    rm -rf "$DATA_DIR"
-    mv "$extracted" "$DATA_DIR"
+    [ -f "$extracted/bin/claudux" ] || die "Install incomplete: extracted archive is missing bin/claudux."
+    cp -R "$extracted"/. "$stage_dir"/ || die "Failed to stage extracted claudux files."
+    chmod +rwx,o-w "$stage_dir"
+    backup_dir=""
+    if [ -e "$DATA_DIR" ]; then
+      backup_dir="$parent_dir/.claudux-backup.$$"
+      rm -rf "$backup_dir"
+      mv "$DATA_DIR" "$backup_dir" || die "Failed to back up existing install at $DATA_DIR."
+    fi
+    if mv "$stage_dir" "$DATA_DIR"; then
+      [ -n "$backup_dir" ] && rm -rf "$backup_dir"
+    else
+      if [ -n "$backup_dir" ] && [ -e "$backup_dir" ]; then
+        mv "$backup_dir" "$DATA_DIR" 2>/dev/null || true
+      fi
+      die "Failed to move staged install into $DATA_DIR."
+    fi
     rm -rf "$tmp"
     trap - EXIT INT TERM
   else
@@ -165,6 +204,7 @@ path_hint() {
 }
 
 main() {
+  validate_ref "$REF"
   info "Installing claudux (ref: $REF) — no npm required."
   check_node
   install_source
