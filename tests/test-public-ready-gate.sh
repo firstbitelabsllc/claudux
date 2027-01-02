@@ -122,6 +122,111 @@ rc_subj_priv=$?
 set -e
 [[ "$rc_subj_priv" == "1" ]] && pass "privacy leak in commit subject is rejected" || fail "privacy leak in commit subject is rejected (rc=$rc_subj_priv out=$out_subj_priv)"
 
+# A contributor's own gmail address is their git identity, not a leak.
+metadata_rc() {
+  set +e
+  out_meta=$(cd "$FIXTURE_ROOT/repo" && python3 -B scripts/claudux-public-ready-grep-gate.py --metadata 2>&1)
+  rc_meta=$?
+  set -e
+}
+(
+  cd "$FIXTURE_ROOT/repo"
+  git -c user.email=fixture.contributor@gmail.com commit -q --allow-empty -m "fixture gmail author"
+)
+metadata_rc
+[[ "$rc_meta" == "0" ]] && pass "gmail author and committer are allowed" || fail "gmail author and committer are allowed (rc=$rc_meta out=$out_meta)"
+
+(
+  cd "$FIXTURE_ROOT/repo"
+  git commit -q --allow-empty -m "fixture gmail trailers" \
+    -m "Co-authored-by: Fixture Person <fixture.person@gmail.com>
+Signed-off-by: Fixture Person <fixture.person@gmail.com>"
+)
+metadata_rc
+[[ "$rc_meta" == "0" ]] && pass "gmail credit trailers are allowed" || fail "gmail credit trailers are allowed (rc=$rc_meta out=$out_meta)"
+
+(
+  cd "$FIXTURE_ROOT/repo"
+  git commit -q --allow-empty -m "fixture gmail in body" -m "Send the file to fixture.person@gmail.com"
+)
+metadata_rc
+[[ "$rc_meta" == "1" ]] && pass "gmail address in the message body is rejected" || fail "gmail address in the message body is rejected (rc=$rc_meta out=$out_meta)"
+
+(
+  cd "$FIXTURE_ROOT/repo"
+  git commit -q --allow-empty -m "fixture employer trailer" -m "Signed-off-by: Fixture Person <fixture@snapchat.com>"
+)
+metadata_rc
+[[ "$rc_meta" == "1" ]] && pass "employer address in a credit trailer is rejected" || fail "employer address in a credit trailer is rejected (rc=$rc_meta out=$out_meta)"
+
+(
+  cd "$FIXTURE_ROOT/repo"
+  git -c user.email=fixture@snapchat.com commit -q --allow-empty -m "fixture employer author"
+)
+metadata_rc
+[[ "$rc_meta" == "1" ]] && pass "employer author address is rejected" || fail "employer author address is rejected (rc=$rc_meta out=$out_meta)"
+
+(
+  cd "$FIXTURE_ROOT/repo"
+  git -c user.email=lkwan@laptop.local commit -q --allow-empty -m "fixture work username author"
+)
+metadata_rc
+[[ "$rc_meta" == "1" ]] && pass "work username in an author address is rejected" || fail "work username in an author address is rejected (rc=$rc_meta out=$out_meta)"
+
+(
+  cd "$FIXTURE_ROOT/repo"
+  GIT_COMMITTER_EMAIL=dev@build.snap.internal git commit -q --allow-empty -m "fixture internal host committer"
+)
+metadata_rc
+[[ "$rc_meta" == "1" ]] && pass "internal hostname in a committer address is rejected" || fail "internal hostname in a committer address is rejected (rc=$rc_meta out=$out_meta)"
+
+(
+  cd "$FIXTURE_ROOT/repo"
+  git commit -q --allow-empty -m "Reported-by: order 12 <fixture.person@gmail.com>"
+)
+metadata_rc
+[[ "$rc_meta" == "1" ]] && pass "gmail address in a trailer-shaped subject is rejected" || fail "gmail address in a trailer-shaped subject is rejected (rc=$rc_meta out=$out_meta)"
+
+(
+  cd "$FIXTURE_ROOT/repo"
+  git commit -q --allow-empty -m "fixture other credit lines" \
+    -m "Co-authored-by: Pat O'Brien <pat.o'brien@gmail.com>
+Co-developed-by: Fixture Person <fixture.person@gmail.com>
+Reported-and-tested-by: Fixture Person <fixture.person@gmail.com>
+Reviewed-by: Fixture Person <fixture.person@gmail.com> (docs only)"
+)
+metadata_rc
+[[ "$rc_meta" == "0" ]] && pass "other credit lines with gmail addresses are allowed" || fail "other credit lines with gmail addresses are allowed (rc=$rc_meta out=$out_meta)"
+
+(
+  cd "$FIXTURE_ROOT/repo"
+  git commit -q --allow-empty -m "fixture work username trailer" -m "Signed-off-by: Fixture Person <lkwan@gmail.com>"
+)
+metadata_rc
+[[ "$rc_meta" == "1" ]] && pass "work username inside a credit trailer is rejected" || fail "work username inside a credit trailer is rejected (rc=$rc_meta out=$out_meta)"
+
+(
+  cd "$FIXTURE_ROOT/repo"
+  git -c user.email=jordan.snap@example.com commit -q --allow-empty -m "fixture name containing snap" \
+    -m "Co-authored-by:Fixture Person <fixture.person@gmail.com>"
+)
+metadata_rc
+[[ "$rc_meta" == "0" ]] && pass "snap in an address name and a tight trailer colon are allowed" || fail "snap in an address name and a tight trailer colon are allowed (rc=$rc_meta out=$out_meta)"
+
+(
+  cd "$FIXTURE_ROOT/repo"
+  git commit -q --allow-empty -m "fixture snap name in a trailer" -m "Signed-off-by: Jordan <jordan.snap@gmail.com>"
+)
+metadata_rc
+[[ "$rc_meta" == "0" ]] && pass "snap in a credited address name is allowed" || fail "snap in a credited address name is allowed (rc=$rc_meta out=$out_meta)"
+
+(
+  cd "$FIXTURE_ROOT/repo"
+  git commit -q --allow-empty -m "fixture internal host trailer" -m "Signed-off-by: Fixture <fixture@build.snap.internal>"
+)
+metadata_rc
+[[ "$rc_meta" == "1" ]] && pass "internal hostname in a credit trailer is rejected" || fail "internal hostname in a credit trailer is rejected (rc=$rc_meta out=$out_meta)"
+
 # Tracked symlink must be scanned by its link target without following outside the repo.
 mkdir -p "$FIXTURE_ROOT/outside"
 printf 'clean outside content\n' > "$FIXTURE_ROOT/outside/clean.txt"
