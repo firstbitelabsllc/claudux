@@ -34,29 +34,21 @@ run_grep_scan() {
     local label="$1"
     local pattern="$2"
     shift 2
-    local matches err_file rc
-    err_file="$(mktemp "${TMPDIR:-/tmp}/claudux-secret-scan-err.XXXXXX")"
-    matches="$(git -C "$repo_root" grep -n -I -E -e "$pattern" -- "$@" 2>"$err_file")"
+    local output rc unread_re=$'(^|\n)(error|fatal):'
+    output="$(LC_ALL=C git -C "$repo_root" grep -n -I -E -e "$pattern" -- "$@" 2>&1)"
     rc=$?
     if [[ $rc -eq 0 ]]; then
-        rm -f "$err_file"
-        if [[ -n "$matches" ]]; then
-            echo "$label: $pattern" >&2
-            printf '%s\n' "$matches" >&2
-            return 1
-        fi
-        return 0
-    elif [[ $rc -eq 1 ]]; then
-        rm -f "$err_file"
-        return 0
-    else
-        echo "ERROR: git grep failed (exit $rc) for pattern: $pattern" >&2
-        if [[ -s "$err_file" ]]; then
-            cat "$err_file" >&2
-        fi
-        rm -f "$err_file"
+        echo "$label: $pattern" >&2
+        printf '%s\n' "$output" >&2
         return 1
     fi
+    # git grep still exits 1, "no match", when it could not read a file.
+    if [[ $rc -eq 1 && ! "$output" =~ $unread_re ]]; then
+        return 0
+    fi
+    echo "ERROR: git grep failed (exit $rc) for pattern: $pattern" >&2
+    printf '%s\n' "$output" >&2
+    return 1
 }
 
 status=0

@@ -87,4 +87,26 @@ non_git_rc=$?
 assert_exit_code "non-git directory fails closed" "1" "$non_git_rc"
 assert_contains "non-git error mentions git worktree" "$non_git_out" "git worktree"
 
+# 6. A broken TMPDIR or a umask without owner write must not turn a leak into a pass
+no_tmp_out="$(cd "$sub_repo" && TMPDIR="$TMP_BASE/missing" bash "$SCANNER" 2>&1)"
+no_tmp_rc=$?
+assert_exit_code "unusable TMPDIR still catches the leak" "1" "$no_tmp_rc"
+assert_contains "unusable TMPDIR still names the file" "$no_tmp_out" "root-leak.txt"
+
+tight_out="$(cd "$sub_repo" && umask 0277 && bash "$SCANNER" 2>&1)"
+tight_rc=$?
+assert_exit_code "umask 0277 still catches the leak" "1" "$tight_rc"
+assert_contains "umask 0277 still names the file" "$tight_out" "root-leak.txt"
+
+# 7. A tracked file that cannot be read must fail the scan (root can read anything)
+if [[ "$(id -u)" -ne 0 ]]; then
+    unread_repo="$TMP_BASE/unreadable"
+    make_fixture_repo "$unread_repo"
+    chmod 000 "$unread_repo/README.md"
+    unread_out="$(cd "$unread_repo" && bash "$SCANNER" 2>&1)"
+    unread_rc=$?
+    assert_exit_code "unreadable tracked file fails closed" "1" "$unread_rc"
+    assert_contains "unreadable tracked file is reported" "$unread_out" "git grep failed"
+fi
+
 test_summary
