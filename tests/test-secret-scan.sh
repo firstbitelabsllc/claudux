@@ -4,6 +4,7 @@
 # - scans full repo root when invoked from a subdirectory
 # - catches mixed-case /Users/<Name>/ and /home/<Name>/ home-path leaks
 # - fails closed outside a git worktree and passes cleanly on a clean repo
+# - never reports a pass when git could not read the tree
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,7 +20,8 @@ trap 'rm -rf "$TMP_BASE"' EXIT
 
 make_fixture_repo() {
     local dir="$1"
-    mkdir -p "$dir/subdir"
+    mkdir -p "$dir/subdir" "$dir/scripts"
+    cp "$SCANNER" "$dir/scripts/secret-scan.sh"
     git -C "$dir" init -q -b main
     git -C "$dir" config user.email "test@example.com"
     git -C "$dir" config user.name "Test"
@@ -68,6 +70,18 @@ sub_rc=$?
 assert_exit_code "subdirectory invocation catches secret at repo root" "1" "$sub_rc"
 assert_contains "subdirectory invocation reports root file" "$sub_out" "root-leak.txt"
 
+# Exclusions are anchored at the repository root, wherever the scan is run from
+skip_repo="$TMP_BASE/root-skips"
+make_fixture_repo "$skip_repo"
+mkdir -p "$skip_repo/tests"
+printf 'token=%s%s\n' 'ghp_' '1234567890abcdef1234567890abcdef' > "$skip_repo/package-lock.json"
+printf 'config=%s/Alice/project/config.json\n' '/Users' > "$skip_repo/tests/fixture.txt"
+git -C "$skip_repo" add -A
+git -C "$skip_repo" commit -q -m "add excluded files"
+skip_out="$(cd "$skip_repo/subdir" && bash "$SCANNER" 2>&1)"
+skip_rc=$?
+assert_exit_code "root exclusions hold from a subdirectory" "0" "$skip_rc"
+
 # 4. Mixed-case maintainer home path leaks must be caught
 path_repo="$TMP_BASE/path-leak"
 make_fixture_repo "$path_repo"
@@ -108,5 +122,67 @@ if [[ "$(id -u)" -ne 0 ]]; then
     assert_exit_code "unreadable tracked file fails closed" "1" "$unread_rc"
     assert_contains "unreadable tracked file is reported" "$unread_out" "git grep failed"
 fi
+
+# 8. Git settings that leave the scan reading nothing must not read as clean
+env_repo="$TMP_BASE/git-env"
+make_fixture_repo "$env_repo"
+printf 'token=%s%s\n' 'ghp_' '1234567890abcdef1234567890abcdef' > "$env_repo/subdir/sub-leak.txt"
+git -C "$env_repo" add -A
+git -C "$env_repo" commit -q -m "add leak under subdir"
+
+work_tree_out="$(cd "$env_repo/subdir" && GIT_WORK_TREE=.. bash "$SCANNER" 2>&1)"
+work_tree_rc=$?
+assert_exit_code "relative GIT_WORK_TREE from a subdirectory catches the leak" "1" "$work_tree_rc"
+assert_contains "relative GIT_WORK_TREE names the file" "$work_tree_out" "sub-leak.txt"
+
+unread_tree="cannot read scripts/secret-scan.sh"
+git_dir_out="$(cd "$env_repo/subdir" && GIT_DIR="$env_repo/.git" bash "$SCANNER" 2>&1)"
+git_dir_rc=$?
+assert_exit_code "GIT_DIR alone from a subdirectory fails" "1" "$git_dir_rc"
+assert_contains "GIT_DIR alone says why" "$git_dir_out" "$unread_tree"
+
+literal_out="$(cd "$env_repo" && GIT_LITERAL_PATHSPECS=1 bash "$SCANNER" 2>&1)"
+literal_rc=$?
+assert_exit_code "literal pathspecs fail" "1" "$literal_rc"
+assert_contains "literal pathspecs say why" "$literal_out" "$unread_tree"
+
+no_index_out="$(cd "$clean_repo" && GIT_INDEX_FILE="$TMP_BASE/no-index" bash "$SCANNER" 2>&1)"
+no_index_rc=$?
+assert_exit_code "an empty index fails" "1" "$no_index_rc"
+assert_contains "an empty index says why" "$no_index_out" "$unread_tree"
+
+# The scan must look where the caller's git points: a hook names the files being
+# committed with GIT_INDEX_FILE, and GIT_DIR can name a second repository.
+hook_repo="$TMP_BASE/hook-index"
+make_fixture_repo "$hook_repo"
+cp "$hook_repo/.git/index" "$hook_repo/.git/other-index"
+printf 'token=%s%s\n' 'ghp_' '1234567890abcdef1234567890abcdef' > "$hook_repo/staged-leak.txt"
+GIT_INDEX_FILE="$hook_repo/.git/other-index" git -C "$hook_repo" add staged-leak.txt
+hook_out="$(cd "$hook_repo" && GIT_INDEX_FILE="$hook_repo/.git/other-index" bash "$SCANNER" 2>&1)"
+hook_rc=$?
+assert_exit_code "GIT_INDEX_FILE is honored" "1" "$hook_rc"
+assert_contains "GIT_INDEX_FILE leak is named" "$hook_out" "staged-leak.txt"
+
+second_dir="$TMP_BASE/second.git"
+git --git-dir="$second_dir" --work-tree="$hook_repo" init -q
+git --git-dir="$second_dir" --work-tree="$hook_repo" add staged-leak.txt scripts
+second_out="$(cd "$hook_repo" && GIT_DIR="$second_dir" bash "$SCANNER" 2>&1)"
+second_rc=$?
+assert_exit_code "GIT_DIR naming a second repository is honored" "1" "$second_rc"
+assert_contains "second repository leak is named" "$second_out" "staged-leak.txt"
+
+dotgit_out="$(cd "$sub_repo/.git" && bash "$SCANNER" 2>&1)"
+dotgit_rc=$?
+assert_exit_code "inside .git fails closed" "1" "$dotgit_rc"
+
+# 9. A git grep failure is never "no match"
+stub_bin="$TMP_BASE/stub-bin"
+mkdir -p "$stub_bin"
+printf '#!/bin/sh\ncase " $* " in *" -n "*) exit 2 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" > "$stub_bin/git"
+chmod +x "$stub_bin/git"
+failed_out="$(cd "$clean_repo" && PATH="$stub_bin:$PATH" bash "$SCANNER" 2>&1)"
+failed_rc=$?
+assert_exit_code "git grep exit 2 fails the scan" "1" "$failed_rc"
+assert_contains "git grep exit 2 is reported" "$failed_out" "git grep failed (exit 2)"
 
 test_summary

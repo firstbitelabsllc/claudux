@@ -2,10 +2,10 @@
 # Lightweight tracked-file secret scan for CI and release checks.
 set -uo pipefail
 
-repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" || {
+if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     echo "ERROR: secret scan must run inside a git worktree" >&2
     exit 1
-}
+fi
 
 patterns=(
     'sk-(proj|ant|live|test)-[A-Za-z0-9_-]{20,}'
@@ -35,7 +35,7 @@ run_grep_scan() {
     local pattern="$2"
     shift 2
     local output rc unread_re=$'(^|\n)(error|fatal):'
-    output="$(LC_ALL=C git -C "$repo_root" grep -n -I -E -e "$pattern" -- "$@" 2>&1)"
+    output="$(LC_ALL=C git grep --full-name -n -I -E -e "$pattern" -- ':(top)' "$@" 2>&1)"
     rc=$?
     if [[ $rc -eq 0 ]]; then
         echo "$label: $pattern" >&2
@@ -51,27 +51,34 @@ run_grep_scan() {
     return 1
 }
 
+# git grep also says "no match" when it read nothing. Trust it only when it can
+# read this script at the top of the tree it is about to search.
+if ! git grep -q -I -e . -- ':(top)scripts/secret-scan.sh'; then
+    echo "ERROR: secret scan cannot read scripts/secret-scan.sh in the tree it would search" >&2
+    exit 1
+fi
+
 status=0
 for pattern in "${patterns[@]}"; do
     if ! run_grep_scan "Potential secret pattern matched" "$pattern" \
-        ':!package-lock.json' \
-        ':!docs/package-lock.json' \
-        ':!*.svg' \
-        ':!assets/*.svg' \
-        ':!.cursor/*'; then
+        ':(top,exclude)package-lock.json' \
+        ':(top,exclude)docs/package-lock.json' \
+        ':(top,exclude)*.svg' \
+        ':(top,exclude)assets/*.svg' \
+        ':(top,exclude).cursor/*'; then
         status=1
     fi
 done
 
 for pattern in "${path_patterns[@]}"; do
     if ! run_grep_scan "Maintainer home path leaked into tracked files" "$pattern" \
-        ':!package-lock.json' \
-        ':!docs/package-lock.json' \
-        ':!*.svg' \
-        ':!assets/*.svg' \
-        ':!tests/*' \
-        ':!.cursor/*' \
-        ':!scripts/secret-scan.sh'; then
+        ':(top,exclude)package-lock.json' \
+        ':(top,exclude)docs/package-lock.json' \
+        ':(top,exclude)*.svg' \
+        ':(top,exclude)assets/*.svg' \
+        ':(top,exclude)tests/*' \
+        ':(top,exclude).cursor/*' \
+        ':(top,exclude)scripts/secret-scan.sh'; then
         status=1
     fi
 done
