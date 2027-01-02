@@ -162,6 +162,25 @@ out=$(
 )
 assert_status "git update with invalid ref fails" 1 "$?"
 assert_contains "git update invalid ref explains refusal" "$out" "Leaving existing install untouched"
+
+OFFLINE_INSTALL="$TEST_ROOT/offline-install"
+cp -R "$GIT_INSTALL" "$OFFLINE_INSTALL"
+git -C "$OFFLINE_INSTALL" remote set-url origin "file://$TEST_ROOT/unreachable-remote"
+out=$(
+  (
+    HOME="$TEST_ROOT/home-git"
+    export HOME
+    # shellcheck source=/dev/null
+    . "$INSTALLER_COPY"
+    GIT_URL="file://$REMOTE_REPO"
+    DATA_DIR="$OFFLINE_INSTALL"
+    REF="main"
+    install_source
+  ) 2>&1
+)
+assert_status "git update with unreachable origin fails" 1 "$?"
+assert_contains "unreachable origin shows git's own reason" "$out" "unreachable-remote"
+assert_contains "unreachable origin reports a fetch failure" "$out" "Could not fetch"
 assert_eq "existing git install still at SHA2" "$SHA2" "$(git -C "$GIT_INSTALL" rev-parse HEAD)"
 
 # 3c. Updating existing install to pinned SHA1
@@ -257,7 +276,7 @@ tar -czf "$BAD_TAR" -C "$BAD_TAR_SRC" claudux-broken
 # Build a minimal bin dir with tar/find/head/mktemp/cp/mv/rm/mkdir/dirname and stub curl (no git)
 NO_GIT_BIN="$TEST_ROOT/no-git-bin"
 mkdir -p "$NO_GIT_BIN"
-for tool in tar find head mktemp cp mv rm mkdir dirname cat chmod grep sed printf sh; do
+for tool in tar gzip find head mktemp cp mv rm mkdir dirname cat chmod grep sed printf sh; do
   tool_path=$(command -v "$tool" 2>/dev/null || true)
   if [ -n "$tool_path" ]; then
     ln -s "$tool_path" "$NO_GIT_BIN/$tool"
@@ -281,6 +300,7 @@ chmod +x "$NO_GIT_BIN/curl"
 TAR_INSTALL="$TEST_ROOT/tar-install"
 out=$(
   (
+    umask 022
     PATH="$NO_GIT_BIN"
     HOME="$TEST_ROOT/home-tar"
     CLAUDUX_TEST_TARBALL="$GOOD_TAR"
@@ -294,6 +314,25 @@ out=$(
 )
 assert_status "tarball fresh install succeeds" 0 "$?"
 assert_eq "tarball install wrote expected package.json" '{"version":"2.0.5"}' "$(cat "$TAR_INSTALL/package.json")"
+assert_eq "tarball install directory follows the umask" "drwxr-xr-x" "$(ls -ld "$TAR_INSTALL" | cut -c1-10 | tr 'sS' 'x-')"
+
+OPEN_INSTALL="$TEST_ROOT/tar-install-open-umask"
+out=$(
+  (
+    umask 000
+    PATH="$NO_GIT_BIN"
+    HOME="$TEST_ROOT/home-tar"
+    CLAUDUX_TEST_TARBALL="$GOOD_TAR"
+    export PATH HOME CLAUDUX_TEST_TARBALL
+    # shellcheck source=/dev/null
+    . "$INSTALLER_COPY"
+    DATA_DIR="$OPEN_INSTALL"
+    REF="v2.0.5"
+    install_source
+  ) 2>&1
+)
+assert_status "tarball install under umask 000 succeeds" 0 "$?"
+assert_eq "tarball install directory is never world-writable" "-" "$(ls -ld "$OPEN_INSTALL" | cut -c9)"
 
 # Broken tarball upgrade must preserve existing install
 out=$(

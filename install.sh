@@ -63,10 +63,10 @@ install_source() {
     if [ -d "$DATA_DIR/.git" ]; then
       info "Updating claudux in $DATA_DIR ..."
       if git -C "$DATA_DIR" fetch --quiet --depth 1 origin -- "$REF" 2>/dev/null \
-        || git -C "$DATA_DIR" fetch --quiet origin -- "$REF" 2>/dev/null; then
+        || git -C "$DATA_DIR" fetch --quiet origin -- "$REF"; then
         git -C "$DATA_DIR" reset --hard --quiet FETCH_HEAD
       else
-        die "CLAUDUX_REF='$REF' does not exist in $REPO (check: git ls-remote --heads --tags $GIT_URL). Leaving existing install untouched."
+        die "Could not fetch CLAUDUX_REF='$REF' from $REPO. The ref may not exist, or the network or credentials failed (check: git ls-remote --heads --tags $GIT_URL). Leaving existing install untouched."
       fi
     else
       info "Cloning $REPO ($REF) into $DATA_DIR ..."
@@ -100,6 +100,7 @@ install_source() {
     [ -n "$extracted" ] || die "Could not locate the extracted claudux directory."
     [ -f "$extracted/bin/claudux" ] || die "Install incomplete: extracted archive is missing bin/claudux."
     cp -R "$extracted"/. "$stage_dir"/ || die "Failed to stage extracted claudux files."
+    chmod +rwx,o-w "$stage_dir"
     backup_dir=""
     if [ -e "$DATA_DIR" ]; then
       backup_dir="$parent_dir/.claudux-backup.$$"
