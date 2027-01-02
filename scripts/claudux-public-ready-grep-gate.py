@@ -8,6 +8,7 @@ not ship in a public OSS repo. Self + hermetic test fixtures are denylisted.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -20,13 +21,16 @@ EXCLUDED_RELATIVE_PATHS = {
     Path("tests/test-public-ready-gate.sh"),
 }
 
+GMAIL_LABEL = "gmail address other than the maintainer's public commit identity"
+SNAP_TLD_LABEL = "employer internal .snap TLD"
+
 PRIVACY_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("employer email or domain", re.compile(r"\bsnapchat\.com\b", re.IGNORECASE)),
     ("employer internal hostname", re.compile(r"\bsc-corp\.net\b", re.IGNORECASE)),
-    ("employer internal .snap TLD", re.compile(r"\.snap\b", re.IGNORECASE)),
+    (SNAP_TLD_LABEL, re.compile(r"\.snap\b", re.IGNORECASE)),
     ("employer source path", re.compile(r"\b(?:lkwan|Snapchat/Dev)\b")),
     (
-        "gmail address other than the maintainer's public commit identity",
+        GMAIL_LABEL,
         re.compile(r"\b(?!leojkwan@gmail\.com\b)[\w.+-]+@gmail\.com\b", re.IGNORECASE),
     ),
     ("private Leo Flow lane", re.compile(r"\bLeo[ -]Flow\b", re.IGNORECASE)),
@@ -48,6 +52,12 @@ AI_IDENTITY_PATTERN = re.compile(
     r"ai\s+assistant)\b",
     re.IGNORECASE,
 )
+
+CREDIT_TRAILER_PATTERN = re.compile(
+    r"^(?:[a-z]+(?:-[a-z]+)*-by|cc|author):", re.IGNORECASE
+)
+CREDIT_GMAIL_PATTERN = re.compile(r"<[^<>\s]+@gmail\.com>", re.IGNORECASE)
+ADDRESS_NAME_PATTERN = re.compile(r"[\w.+-]+@")
 
 AI_GENERATION_FOOTER_PATTERN = re.compile(
     r"^\s*(?:generated|created|written|assisted)[ -]+(?:by|with):?\s+.+$",
@@ -76,7 +86,10 @@ def tracked_files() -> list[Path]:
 def scan_file(rel: Path) -> list[str]:
     path = ROOT / rel
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        if path.is_symlink():
+            text = os.readlink(path)
+        else:
+            text = path.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
         return [f"{rel}: unreadable ({exc})"]
     hits: list[str] = []
@@ -88,15 +101,25 @@ def scan_file(rel: Path) -> list[str]:
 
 
 def scan_commit_metadata(range_spec: str | None) -> list[str]:
-    """Scan author/committer emails (+ Co-authored-by) for the given range or HEAD."""
-    if range_spec:
-        args = ["git", "-C", str(ROOT), "log", "--format=%ae%n%ce%n%b", range_spec]
+    """Scan author/committer emails, subjects, and bodies for the given range or HEAD."""
+    if range_spec is not None:
+        if not range_spec or range_spec.startswith("-"):
+            return [f"commit metadata: invalid --range {range_spec!r}"]
+        revisions = ["--end-of-options", range_spec]
     else:
-        args = ["git", "-C", str(ROOT), "log", "-1", "--format=%ae%n%ce%n%b"]
+        revisions = ["-1"]
+
+    def log(fmt: str) -> str:
+        args = ["git", "-C", str(ROOT), "log", f"--format={fmt}", *revisions]
+        return subprocess.check_output(args, text=True, errors="replace")
+
     try:
-        blob = subprocess.check_output(args, text=True, errors="replace")
+        identities = log("%ae%n%ce")
+        subjects = log("%s")
+        bodies = log("%b")
     except subprocess.CalledProcessError as exc:
         return [f"git log failed: {exc}"]
+    blob = "\n".join((identities, subjects, bodies))
     hits: list[str] = []
     coauthor = re.compile(
         r"^Co-authored-by:\s*(.*?)\s*<([^>]+)>",
@@ -114,8 +137,27 @@ def scan_commit_metadata(range_spec: str | None) -> list[str]:
         if AI_GENERATION_FOOTER_PATTERN.match(line) and AI_IDENTITY_PATTERN.search(line):
             hits.append(f"commit metadata: AI generation footer {line.strip()[:160]}")
 
-    # First two lines of each commit block are %ae / %ce when format is per-commit;
-    # for simplicity collect every bare email-looking token + coauthor trailers.
+    def scan(line: str, gmail_text: str | None = None) -> None:
+        for label, pattern in PRIVACY_PATTERNS:
+            text = line
+            if label == SNAP_TLD_LABEL:
+                text = ADDRESS_NAME_PATTERN.sub("@", line)
+            elif label == GMAIL_LABEL and gmail_text is not None:
+                text = gmail_text
+            if pattern.search(text):
+                hits.append(f"commit metadata: {label}: {line.strip()[:160]}")
+
+    for line in identities.splitlines():
+        scan(line, gmail_text="")
+    for line in subjects.splitlines():
+        scan(line)
+    for line in bodies.splitlines():
+        if CREDIT_TRAILER_PATTERN.match(line):
+            scan(line, gmail_text=CREDIT_GMAIL_PATTERN.sub("", line))
+        else:
+            scan(line)
+
+    # Collect every bare email-looking line plus coauthor trailer addresses.
     for line in lines:
         stripped = line.strip()
         if re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", stripped):
@@ -148,7 +190,7 @@ def main() -> int:
     hits: list[str] = []
     for rel in tracked_files():
         hits.extend(scan_file(rel))
-    if args.metadata:
+    if args.metadata or args.range is not None:
         hits.extend(scan_commit_metadata(args.range))
 
     if hits:
